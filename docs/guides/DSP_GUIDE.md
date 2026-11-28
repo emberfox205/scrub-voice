@@ -6,6 +6,17 @@ The pipeline ingests raw multi-channel audio from hardware, filters acoustic art
 
 ---
 
+## Quick CLI Reference
+
+| Task | Command |
+| :--- | :--- |
+| **Run DSP Unit Tests** | `pytest src/dsp/test/unittest_localizer_level1.py src/dsp/test/unittest_beamformer.py src/dsp/test/unittest_AudioStreamer.py -v` |
+| **Run Speaker Verifier Tests** | `pytest src/dsp/test/unittest_speaker_verifier.py -v` |
+| **Run Visual Diagnostic Dashboard** | `python src/dsp/test/unittest_localizer_level2.py` |
+| **Run Live DSP Pipeline (Pi 4)** | `python src/dsp/source/run_pipeline.py` |
+
+---
+
 ## 1. Architecture & Pipeline Overview
 
 The front-end is organized as a 4-Gate cascading pipeline optimized for real-time execution on resource-constrained edge hardware (Raspberry Pi 4, Quad-Core ARM Cortex-A72):

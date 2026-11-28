@@ -1,7 +1,6 @@
 """
 Modular Intent Handler Registry for Scrub-Voice Monitor.
-Provides a decorator-based registration pattern for dispatching validated NLU
-commands into state updates.
+Explicitly maps canonical NLU intents to pre-processor functions without import side effects.
 """
 
 from __future__ import annotations
@@ -10,22 +9,32 @@ import logging
 import time
 from typing import Any, Callable, Dict
 
+from src.monitor.handlers.emergency_handlers import handle_clear_emergency, handle_halt_emergency
+from src.monitor.handlers.event_handlers import handle_log_event
+from src.monitor.handlers.scan_handlers import (
+    handle_close_scan,
+    handle_navigate_slice,
+    handle_open_scan,
+    handle_zoom_display,
+)
+from src.monitor.handlers.tool_handlers import handle_park_arm, handle_pick_tool
 from src.monitor.state import MonitorState
 
 logger = logging.getLogger("monitor.handlers")
 
 HandlerFunc = Callable[[MonitorState, Dict[str, Any]], MonitorState]
-HANDLERS: Dict[str, HandlerFunc] = {}
 
-
-def register_intent(intent_name: str) -> Callable[[HandlerFunc], HandlerFunc]:
-    """Decorator to register a function as the handler for an intent name."""
-    def decorator(fn: HandlerFunc) -> HandlerFunc:
-        if intent_name in HANDLERS:
-            logger.warning("Overriding existing handler for intent '%s'", intent_name)
-        HANDLERS[intent_name] = fn
-        return fn
-    return decorator
+HANDLERS: Dict[str, HandlerFunc] = {
+    "open_scan": handle_open_scan,
+    "close_scan": handle_close_scan,
+    "zoom_display": handle_zoom_display,
+    "navigate_slice": handle_navigate_slice,
+    "log_event": handle_log_event,
+    "halt_emergency": handle_halt_emergency,
+    "clear_emergency": handle_clear_emergency,
+    "pick_tool": handle_pick_tool,
+    "park_arm": handle_park_arm,
+}
 
 
 def handle_command(state: MonitorState, command: Dict[str, Any]) -> MonitorState:
@@ -49,7 +58,6 @@ def _apply_command(state: MonitorState, command: Dict[str, Any]) -> MonitorState
     intent = command.get("intent", "unknown")
     status = command.get("status", "EXECUTE")
 
-    # Only EXECUTE status commands modify subsystem state
     if status == "EXECUTE" and intent in HANDLERS:
         handler = HANDLERS[intent]
         try:

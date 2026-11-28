@@ -14,8 +14,9 @@ import os
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 try:
     import orjson
@@ -42,9 +43,9 @@ DEFAULT_BUS_ADDR = os.getenv("SCRUB_BUS_ADDR", "ipc:///tmp/scrub_bus.ipc")
 
 class ActuatorService:
     """
-    Subscribes to Orchestrator command bus for TOOL_HANDLING topic,
-    manages the persistent ActuatorContext, and dispatches incoming
-    commands to the actuator handler registry.
+    Subscribes to Orchestrator command bus for TOOL_HANDLING and EMERGENCY topics,
+    manages the persistent ActuatorContext, and dispatches incoming commands
+    via a dedicated single-owner motion executor so emergency commands abort immediately.
     """
 
     def __init__(
@@ -56,10 +57,18 @@ class ActuatorService:
         sim: bool = False,
         headless: Optional[bool] = None,
         waypoints_path: Optional[Path] = None,
-        topic: str = "TOOL_HANDLING",
+        topic: Optional[str] = None,
+        topics: Optional[Iterable[str]] = None,
     ) -> None:
         self.bus_addr = bus_addr
-        self.topic = topic
+        if topics is not None:
+            self.topics: Tuple[str, ...] = tuple(topics)
+        elif topic is not None:
+            self.topics = (topic,)
+        else:
+            self.topics = ("TOOL_HANDLING", "EMERGENCY")
+        self.topic = self.topics[0] if self.topics else "TOOL_HANDLING"
+
         self._owns_context = context is None
         self.context = context or ActuatorContext(
             robot_ip=robot_ip,
@@ -71,6 +80,7 @@ class ActuatorService:
 
         self._running = False
         self._thread: Optional[threading.Thread] = None
+        self._executor: Optional[ThreadPoolExecutor] = None
         self._recent_cmd_ids: deque = deque(maxlen=100)
         self._zmq_context: Optional[zmq.Context] = None
         self._callbacks: List[Callable[[Dict[str, Any], Any], None]] = []
@@ -87,16 +97,41 @@ class ActuatorService:
             if cb in self._callbacks:
                 self._callbacks.remove(cb)
 
+    def _notify_listeners(self, payload: Dict[str, Any], result: Any) -> None:
+        with self._callbacks_lock:
+            cbs = list(self._callbacks)
+        for cb in cbs:
+            try:
+                cb(payload, result)
+            except Exception as e:
+                logger.error("Error in ActuatorService result listener: %s", e)
+
+    def _execute_worker(self, payload: Dict[str, Any]) -> None:
+        """Runs a single actuator command on the single robot-owning worker thread."""
+        try:
+            result = handle_actuator_command(self.context, payload)
+        except Exception as err:
+            logger.error("Unhandled error in ActuatorService worker: %s", err, exc_info=True)
+            result = {
+                "success": False,
+                "intent": payload.get("intent", "unknown"),
+                "rejected": False,
+                "reason": None,
+                "error": str(err),
+            }
+        self._notify_listeners(payload, result)
+
     def _sub_worker(self) -> None:
-        """Worker thread loop polling ZeroMQ bus and executing actuator handlers."""
+        """Non-blocking ZeroMQ listener loop dispatching commands to the motion worker."""
         assert self._zmq_context is not None
         sub_sock = self._zmq_context.socket(zmq.SUB)
         sub_sock.rcvhwm = 200
         sub_sock.rcvtimeo = 250  # Allows periodic check of self._running
         sub_sock.connect(self.bus_addr)
-        sub_sock.subscribe(self.topic)
+        for t in self.topics:
+            sub_sock.subscribe(t)
 
-        logger.info("ActuatorService subscriber connected to %s (topic: %s)", self.bus_addr, self.topic)
+        logger.info("ActuatorService subscriber connected to %s (topics: %s)", self.bus_addr, self.topics)
 
         while self._running:
             try:
@@ -113,19 +148,25 @@ class ActuatorService:
                 if cmd_id:
                     self._recent_cmd_ids.append(cmd_id)
 
+                intent = payload.get("intent")
+                status = payload.get("status", "EXECUTE")
                 logger.info(
                     "ActuatorService received command [%s] on topic %s: %s",
-                    cmd_id, recv_topic, payload.get("intent")
+                    cmd_id, recv_topic, intent
                 )
-                result = handle_actuator_command(self.context, payload)
 
-                with self._callbacks_lock:
-                    cbs = list(self._callbacks)
-                for cb in cbs:
-                    try:
-                        cb(payload, result)
-                    except Exception as e:
-                        logger.error("Error in ActuatorService result listener: %s", e)
+                # Preempt in-flight motion immediately in memory (<1 ms) without touching rtde_c here
+                if status == "EXECUTE" and intent in ("halt_emergency", "clear_emergency"):
+                    self.context.trigger_abort()
+                    self.context.transition_to(
+                        RobotState.EMERGENCY,
+                        error=f"Emergency command '{intent}' received",
+                    )
+
+                if self._executor is not None:
+                    self._executor.submit(self._execute_worker, payload)
+                else:
+                    self._execute_worker(payload)
 
             except zmq.Again:
                 continue
@@ -137,27 +178,34 @@ class ActuatorService:
         logger.info("ActuatorService subscriber loop terminated.")
 
     def start(self) -> None:
-        """Starts the background subscriber thread."""
+        """Starts the background subscriber thread and single-owner motion worker."""
         if self._running:
             logger.warning("ActuatorService is already running.")
             return
 
         self._running = True
         self._zmq_context = zmq.Context()
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ActuatorMotion")
         self._thread = threading.Thread(target=self._sub_worker, name="ActuatorServiceSub", daemon=True)
         self._thread.start()
         logger.info("ActuatorService started successfully.")
 
     def stop(self) -> None:
-        """Stops the subscriber thread and optionally releases context resources."""
+        """Stops the subscriber thread, aborts active motion, and shuts down executor."""
         if not self._running:
             return
 
         logger.info("Stopping ActuatorService...")
         self._running = False
+        self.context.trigger_abort()
+
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
         self._thread = None
+
+        if self._executor is not None:
+            self._executor.shutdown(wait=True, cancel_futures=True)
+            self._executor = None
 
         if self._zmq_context and not self._zmq_context.closed:
             self._zmq_context.term()

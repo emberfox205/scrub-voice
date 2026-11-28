@@ -282,7 +282,7 @@ class TestMonitorHandlers(unittest.TestCase):
     # --- Emergency Handlers ---
 
     def test_emergency_halt_and_clear(self):
-        """halt_emergency engages software interlock; clear_emergency disengages it; robot telemetry remains decoupled."""
+        """halt_emergency and clear_emergency both keep emergency interlock active; park_arm disengages it."""
         self.assertFalse(self.state.emergency_active)
 
         state = handle_command(self.state, {"intent": "halt_emergency", "status": "EXECUTE", "slots": {}})
@@ -291,10 +291,13 @@ class TestMonitorHandlers(unittest.TestCase):
         self.assertEqual(state.telemetry.status, "STANDBY / OFFLINE")
 
         state = handle_command(state, {"intent": "clear_emergency", "status": "EXECUTE", "slots": {}})
-        self.assertFalse(state.emergency_active)
+        self.assertTrue(state.emergency_active)
         # Telemetry is decoupled; no arbitrary z coordinate jump
         self.assertEqual(state.telemetry.status, "STANDBY / OFFLINE")
         self.assertEqual(state.telemetry.z_mm, 0.0)
+
+        state = handle_command(state, {"intent": "park_arm", "status": "EXECUTE", "slots": {}})
+        self.assertFalse(state.emergency_active)
 
     # --- Tool Handlers ---
 
@@ -308,9 +311,19 @@ class TestMonitorHandlers(unittest.TestCase):
         self.assertEqual(state.telemetry.gripper_status, "STANDBY / OFFLINE")
         self.assertEqual(state.telemetry.status, "STANDBY / OFFLINE")
 
-        # Invalid tool is rejected
+        # Test tweezers
+        state = handle_command(state, {"intent": "pick_tool", "status": "EXECUTE", "slots": {"tool_identifier": "tweezers"}})
+        self.assertEqual(state.held_tool, "tweezers")
+
+        # Test forceps
+        state = handle_command(state, {"intent": "pick_tool", "status": "EXECUTE", "slots": {"tool_identifier": "forceps"}})
+        self.assertEqual(state.held_tool, "forceps")
+
+        # Invalid tool is rejected (and old hemostat rejected as not a canonical tool)
         state = handle_command(state, {"intent": "pick_tool", "status": "EXECUTE", "slots": {"tool_identifier": "laser_pointer"}})
-        self.assertEqual(state.held_tool, "scalpel")
+        self.assertEqual(state.held_tool, "forceps")
+        state = handle_command(state, {"intent": "pick_tool", "status": "EXECUTE", "slots": {"tool_identifier": "hemostat"}})
+        self.assertEqual(state.held_tool, "forceps")
 
         # park_arm clears held tool in UI
         state = handle_command(state, {"intent": "park_arm", "status": "EXECUTE", "slots": {}})

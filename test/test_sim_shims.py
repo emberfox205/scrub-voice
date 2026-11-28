@@ -147,3 +147,16 @@ def test_physical_backend_import_error(monkeypatch):
     monkeypatch.setitem(sys.modules, "rtde_receive", None)
     with pytest.raises(ImportError, match="Physical ur-rtde package not installed"):
         get_robot_interfaces(robot_ip="192.168.1.105", sim=False)
+
+
+def test_sim_tcp_force_sensing_and_zeroing():
+    """Verifies simulated TCP force injection and taring via zeroFtSensor."""
+    rtde_c, rtde_r = get_robot_interfaces(sim=True, headless=True)
+
+    assert rtde_r.getActualTCPForce() == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+    rtde_r.set_simulated_tcp_force([0.0, 0.0, 14.5, 0.0, 0.0, 0.0])
+    assert rtde_r.getActualTCPForce()[2] == 14.5
+
+    rtde_c.zeroFtSensor()
+    assert rtde_r.getActualTCPForce() == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]

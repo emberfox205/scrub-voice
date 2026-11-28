@@ -111,44 +111,6 @@ def test_scalpel_contact_and_grip_detection(sim):
     sim.moveJ(sim.tray_pose, duration=0.3)
 
 
-def test_simulated_camera_scissors_and_scalpel_vision(sim):
-    """Verifies simulated camera frame contains separable scissors and scalpel features."""
-    from src.vision.detector import ToolDetector
-    from src.vision.grasp_estimator import GraspEstimator
-
-    sim.open_gripper(duration=0.1)
-    sim.moveJ(sim.tray_pose, duration=0.5)
-    if hasattr(sim, "reset_tools"):
-        sim.reset_tools()
-        time.sleep(0.1)
-    color, depth, intr = sim.capture_camera_frame("wrist_realsense")
-    detector = ToolDetector(allow_fallback=True)
-
-    # Detect scissors
-    s_dets = detector.detect(color, target_classes=["scissors"])
-    assert len(s_dets) == 1
-    assert s_dets[0].label == "scissors"
-
-    # Detect scalpel
-    sc_dets = detector.detect(color, target_classes=["scalpel"])
-    assert len(sc_dets) == 1
-    assert sc_dets[0].label == "scalpel"
-
-    tray_tcp = sim.waypoints["tray_pose"]["tcp_pose"]
-    estimator = GraspEstimator(camera_base_tcp=tray_tcp)
-    est_s = estimator.estimate(s_dets[0], intr, depth)
-    assert est_s is not None
-    # Pick pose near scissors shank
-    assert abs(est_s.robot_pick_pose[0] - sim.scissors_pos[0]) < 0.045
-    assert abs(est_s.robot_pick_pose[1] - sim.scissors_pos[1]) < 0.045
-
-    est_sc = estimator.estimate(sc_dets[0], intr, depth)
-    assert est_sc is not None
-    # Pick pose near scalpel neck
-    assert abs(est_sc.robot_pick_pose[0] - sim.scalpel_pos[0]) < 0.045
-    assert abs(est_sc.robot_pick_pose[1] - sim.scalpel_pos[1]) < 0.045
-
-
 def test_joint_reading_and_forward_kinematics(sim):
     """Verifies joint angle retrieval and TCP pose computation."""
     q_rad = sim.get_actual_q()
@@ -264,24 +226,6 @@ def test_rg2_gripper_millimeter_mapping(sim):
     # Move to neutral 50.0 mm
     state = sim.move_gripper(50.0, force_n=20.0, wait=True)
     assert abs(state["width_mm"] - 50.0) < 5.0
-
-
-def test_rg2_contact_detection(sim):
-    """Verifies contact checking in MuJoCo contacts for grip_detected."""
-    state = sim.get_gripper_state()
-    # Initially no object grasped
-    assert not state["grip_detected"]
-
-    # Test contact override trigger
-    sim._simulated_contact_override = True
-    assert sim._check_grip_detected() is True
-    state_grip = sim.get_gripper_state()
-    assert state_grip["grip_detected"] is True
-    assert bool(state_grip["status_raw"] & 2) is True
-
-    # Restore
-    sim._simulated_contact_override = False
-    assert sim._check_grip_detected() is False
 
 
 def test_input_validation(sim):

@@ -2,8 +2,8 @@
   "tools": {
     "scalpel": ["scalpel", "knife", "ten blade", "blade", "10 blade"],
     "scissors": ["scissors", "iris", "metz", "metzenbaum", "surgical scissors"],
-    "hemostat": ["hemostat", "clamp", "snap", "artery forceps"],
-    "forceps": ["forceps", "tweezers", "pickups", "pickup", "tissue forceps"]
+    "forceps": ["forceps", "hemostat", "clamp", "snap", "artery clamp", "artery forceps", "tissue forceps", "pickups", "pickup"],
+    "tweezers": ["tweezers", "tweezer"]
   },
   "scan_types": {
     "ct": ["ct", "ct scan", "computed tomography", "cat scan", "abdominal ct", "chest ct", "head ct"],

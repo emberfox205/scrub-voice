@@ -20,7 +20,7 @@ Master orchestrator for research-grade edge benchmarking:
   DSP   beamforming (DOA error, SI-SDR gain, RTF) and denoising (SI-SDR, STOI, RTF)
   ASR   WER with bootstrap CI, RTF, post-speech finalize latency
   NLU   intent accuracy, slot match, OOD false-accept rate (Wilson CIs), latency, thread scaling
-  IPC   ZeroMQ transport vs raw UNIX sockets, dispatcher round trip, priority preemption,
+  IPC   ZeroMQ transport vs raw UNIX sockets, dispatcher round trip,
         HWM burst behaviour, malformed-payload resilience
   E2E   streaming pipeline, post-speech latency decomposed per stage, SNR sweeps, ablations,
         head-to-head baselines (same hardware, same data), paired significance tests

@@ -2,10 +2,11 @@
 
 Erlang/ROS-style process supervisor that manages, monitors, and auto-recovers
 the decoupled Scrub-Voice microservices:
-  [MONITOR] : CommandDispatcher + FastAPI WebSocket Dashboard (src/orchestrator/run_monitor_service.py)
-  [NLU]     : SetFit + Slot Extractor Daemon (src/nlu/run_nlu.py)
-  [ASR]     : UtteranceStream Vosk / Faster-Whisper Engine (src/asr/scripts/run_asr.py)
-  [DSP]     : AudioStreamer + VAD + SRP-PHAT + DAS + AI Denoiser (DuoFilter/DeepFilterNet) (src/dsp/run_dsp.py)
+  [DISPATCHER] : ZeroMQ CommandDispatcher & LVC Snapshot Server (src/orchestrator/dispatcher.py)
+  [MONITOR]    : FastAPI WebSocket Dashboard (src/monitor/server.py)
+  [NLU]        : SetFit + Slot Extractor Daemon (src/nlu/run_nlu.py)
+  [ASR]        : UtteranceStream Vosk / Faster-Whisper Engine (src/asr/scripts/run_asr.py)
+  [DSP]        : AudioStreamer + VAD + SRP-PHAT + DAS + AI Denoiser (DuoFilter/DeepFilterNet) (src/dsp/run_dsp.py)
 
 Key Invariants:
 1. Pinned Process Specs: Each service runs as an isolated OS process.
@@ -43,6 +44,7 @@ CYAN = "\033[96m"
 
 SERVICE_COLORS = {
     "SUPERVISOR": f"{BOLD}{BLUE}",
+    "DISPATCHER": f"{BOLD}\033[97m",
     "MONITOR": f"{BOLD}{CYAN}",
     "NLU": f"{BOLD}{MAGENTA}",
     "ASR": f"{BOLD}{GREEN}",
@@ -52,6 +54,7 @@ SERVICE_COLORS = {
 
 
 READY_PATTERNS = {
+    "DISPATCHER": ["Dispatcher is active"],
     "MONITOR": ["Uvicorn running on", "Application startup complete"],
     "NLU": ["awaiting utterances", "NLU Service Daemon started"],
     "ASR": ["Listening for DSP chunks"],
@@ -118,7 +121,7 @@ class Supervisor:
         self._lock = threading.Lock()
         self.services: Dict[str, ServiceSpec] = {}
         self.ready_events: Dict[str, threading.Event] = {
-            k: threading.Event() for k in ["MONITOR", "NLU", "ASR", "DSP", "ACTUATOR"]
+            k: threading.Event() for k in ["DISPATCHER", "MONITOR", "NLU", "ASR", "DSP", "ACTUATOR"]
         }
         self.all_ready_event = threading.Event()
 
@@ -133,10 +136,21 @@ class Supervisor:
     def _init_service_specs(self) -> None:
         py_exec = sys.executable
 
-        # 1. MONITOR Service (Dispatcher + FastAPI Web Server)
+        # 1. DISPATCHER Service (Central ZeroMQ Broker & LVC Snapshot Server)
+        dispatcher_cmd = [
+            py_exec,
+            str(REPO_ROOT / "src" / "orchestrator" / "dispatcher.py"),
+        ]
+        self.services["DISPATCHER"] = ServiceSpec(
+            name="DISPATCHER",
+            cmd=dispatcher_cmd,
+            max_restarts=self.max_restarts,
+        )
+
+        # 2. MONITOR Service (FastAPI WebSocket Dashboard)
         monitor_cmd = [
             py_exec,
-            str(REPO_ROOT / "src" / "orchestrator" / "run_monitor_service.py"),
+            str(REPO_ROOT / "src" / "monitor" / "server.py"),
             "--host",
             self.host,
             "--port",
@@ -302,8 +316,8 @@ class Supervisor:
         self._log("SUPERVISOR", "🚀 Starting Scrub-Voice Intraoperative Edge Pipeline...")
         self._log("SUPERVISOR", "=" * 65)
 
-        # Staggered order: MONITOR -> ACTUATOR (if enabled) -> NLU -> ASR -> DSP
-        start_order = ["MONITOR"]
+        # Staggered order: DISPATCHER -> MONITOR -> ACTUATOR (if enabled) -> NLU -> ASR -> DSP
+        start_order = ["DISPATCHER", "MONITOR"]
         if "ACTUATOR" in self.services:
             start_order.append("ACTUATOR")
         start_order.extend(["NLU", "ASR"])
@@ -395,8 +409,8 @@ class Supervisor:
 
             self._log("SUPERVISOR", "Terminating all child services...")
 
-            # Reverse order of startup: DSP -> ASR -> NLU -> ACTUATOR -> MONITOR
-            shutdown_order = ["DSP", "ASR", "NLU", "ACTUATOR", "MONITOR"]
+            # Reverse order of startup: DSP -> ASR -> NLU -> ACTUATOR -> MONITOR -> DISPATCHER
+            shutdown_order = ["DSP", "ASR", "NLU", "ACTUATOR", "MONITOR", "DISPATCHER"]
             for name in shutdown_order:
                 if name in self.services:
                     spec = self.services[name]

@@ -103,8 +103,8 @@
                 "enum": [
                   "scalpel",
                   "scissors",
-                  "hemostat",
-                  "forceps"
+                  "forceps",
+                  "tweezers"
                 ],
                 "description": "Canonical normalized identifier for the requested tool."
               }

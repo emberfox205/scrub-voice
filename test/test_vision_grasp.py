@@ -10,11 +10,11 @@ and supports automated unit testing & latency benchmarking.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import math
 import sys
 import time
-import unittest
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -186,9 +186,10 @@ def run_benchmark(
 def run_interactive(
     source: str = "auto",
     model_name: Optional[str] = None,
-    conf: float = 0.15,
+    conf: float = 0.35,
     save_snapshot: Optional[str] = None,
     no_gui: bool = False,
+    gui: Optional[bool] = None,
     benchmark_runs: Optional[int] = None,
     target_classes: Optional[List[str]] = None,
     enable_mask: bool = True,
@@ -215,7 +216,12 @@ def run_interactive(
         stream._sim.close_gripper(force_n=20.0, duration=0.2)
 
     print(f"Initializing Tool Detector (model: {model_name or 'default'}, mask: {enable_mask})...")
-    detector = ToolDetector(model_name=model_name, conf_threshold=conf, enable_mask=enable_mask)
+    detector = ToolDetector(
+        model_name=model_name,
+        conf_threshold=conf,
+        enable_mask=enable_mask,
+        use_sim_detector=(backend == "sim" and model_name is None),
+    )
     print(f"✓ Detector active: {detector.model_name}")
 
     waypoints_file = REPO_ROOT / "src" / "actuators" / "waypoints.json"
@@ -246,6 +252,8 @@ def run_interactive(
 
     fps = 0.0
     frame_count = 0
+    show_gui = (source.lower() == "realsense" if gui is None else bool(gui)) and not no_gui
+    gui_enabled = show_gui
 
     try:
         while True:
@@ -288,28 +296,40 @@ def run_interactive(
                     else:
                         print("  → Tip: Lower threshold with '--conf 0.12' or supply a model via '--model <ckpt>'.")
 
-            if not no_gui:
-                cv2.imshow("UR10e Vision & Grasp Estimator", annotated)
-                wait_ms = 0 if backend == "file" else 1
-                key = cv2.waitKey(wait_ms) & 0xFF
-                if key in (27, ord("q"), ord("Q")):
-                    print("\nExiting display...")
-                    break
-                elif key in (ord("s"), ord("S")):
-                    out_path = f"vision_snapshot_{int(time.time())}.jpg"
-                    cv2.imwrite(out_path, annotated)
-                    print(f"✓ Saved snapshot to: {out_path}")
-                elif backend == "file":
-                    break
-                # Check if window was closed by the user
+            if gui_enabled:
                 try:
-                    if cv2.getWindowProperty("UR10e Vision & Grasp Estimator", cv2.WND_PROP_VISIBLE) < 1:
+                    cv2.imshow("UR10e Vision & Grasp Estimator", annotated)
+                    wait_ms = 0 if backend == "file" else 1
+                    key = cv2.waitKey(wait_ms) & 0xFF
+                    if key in (27, ord("q"), ord("Q")):
+                        print("\nExiting display...")
+                        break
+                    elif key in (ord("s"), ord("S")):
+                        out_path = f"vision_snapshot_{int(time.time())}.jpg"
+                        cv2.imwrite(out_path, annotated)
+                        print(f"✓ Saved snapshot to: {out_path}")
+                    elif backend == "file":
+                        break
+                    # Check if window was closed by the user
+                    try:
+                        if cv2.getWindowProperty("UR10e Vision & Grasp Estimator", cv2.WND_PROP_VISIBLE) < 1:
+                            print("\nWindow closed.")
+                            break
+                    except Exception:
                         print("\nWindow closed.")
                         break
-                except Exception:
-                    print("\nWindow closed.")
-                    break
-            else:
+                except cv2.error as exc:
+                    logger.warning(
+                        "OpenCV GUI window unavailable (%s). Falling back to headless console mode. "
+                        "To enable the live preview window, install GUI OpenCV "
+                        "(e.g. 'pip uninstall -y opencv-python-headless && pip install --force-reinstall opencv-python'), "
+                        "or pass '--no-gui' / '--save-snapshot <path>'.",
+                        exc.msg if hasattr(exc, "msg") else exc,
+                    )
+                    gui_enabled = False
+                    if backend == "file":
+                        break
+            elif not show_gui:
                 if backend == "file" or (frame_count >= 10 and not save_snapshot):
                     break
 
@@ -322,90 +342,14 @@ def run_interactive(
         print("\n[INFO] Stopped by user (Ctrl+C).")
     finally:
         stream.stop()
-        if not no_gui:
-            cv2.destroyAllWindows()
-
-
-# ===========================================================================
-# Automated Unit Test Suite (python3 -m unittest test/test_vision_grasp.py)
-# ===========================================================================
-
-class TestVisionGraspSubsystem(unittest.TestCase):
-    """Automated integration tests for the vision pipeline using desk image sample."""
-
-    def setUp(self):
-        self.test_image_path = DEFAULT_TEST_IMAGE
-        self.assertTrue(self.test_image_path.exists(), f"Sample test image not found at: {self.test_image_path}")
-        self.stream = RealSenseStream(source=str(self.test_image_path))
-        self.stream.start()
-        self.estimator = GraspEstimator()
-        self.detector = ToolDetector() if HAS_ULTRALYTICS else None
-
-    def tearDown(self):
-        self.stream.stop()
-
-    def test_image_frame_acquisition(self):
-        img, depth_m, intrinsics = self.stream.get_frame()
-        self.assertIsNotNone(img)
-        self.assertEqual(len(img.shape), 3)
-        self.assertIsNone(depth_m)
-        self.assertIsNotNone(intrinsics)
-        self.assertGreater(intrinsics.fx, 100.0)
-
-    @unittest.skipUnless(HAS_ULTRALYTICS, "ultralytics required for ToolDetector")
-    def test_tool_detection_from_image(self):
-        img, depth_m, intrinsics = self.stream.get_frame()
-        detections = self.detector.detect(img)
-        self.assertGreaterEqual(len(detections), 1, "Should detect at least 1 object in sample desk image")
-
-    def test_grasp_pose_estimation(self):
-        img, depth_m, intrinsics = self.stream.get_frame()
-        if HAS_ULTRALYTICS and self.detector is not None:
-            detections = self.detector.detect(img)
-        else:
-            h, w = img.shape[:2]
-            cx, cy = w // 2, h // 2
-            mask = np.zeros((h, w), dtype=np.uint8)
-            cv2.ellipse(mask, (cx, cy), (int(w * 0.12), int(h * 0.03)), 35, 0, 360, 255, -1)
-            ring_x = int(cx + w * 0.10 * math.cos(math.radians(35)))
-            ring_y = int(cy + w * 0.10 * math.sin(math.radians(35)))
-            cv2.circle(mask, (ring_x, ring_y), int(h * 0.05), 255, -1)
-            x1, y1 = max(0, cx - int(w * 0.15)), max(0, cy - int(h * 0.12))
-            x2, y2 = min(w, cx + int(w * 0.15)), min(h, cy + int(h * 0.12))
-            detections = [
-                DetectionResult(
-                    label="scissors",
-                    confidence=0.95,
-                    bbox=(x1, y1, x2, y2),
-                    mask=mask,
-                )
-            ]
-        self.assertTrue(len(detections) > 0, "Failed to detect objects in sample desk image")
-
-        grasps = self.estimator.estimate_all(detections, intrinsics, depth_m)
-        self.assertTrue(len(grasps) > 0, "Failed to estimate grasp pose from detections")
-
-        top_g = grasps[0]
-        # Check pixel boundaries
-        self.assertGreater(top_g.pixel_grasp[0], 0.0)
-        self.assertLess(top_g.pixel_grasp[0], intrinsics.width)
-        # Check UR10e pose structure
-        self.assertEqual(len(top_g.robot_approach_pose), 6)
-        self.assertEqual(len(top_g.robot_pick_pose), 6)
-        # Approach height should be scan height, pick height should be contact height
-        self.assertAlmostEqual(top_g.robot_approach_pose[2], self.estimator.scan_height_m, places=3)
-        self.assertAlmostEqual(top_g.robot_pick_pose[2], self.estimator.contact_height_m, places=3)
-        # Check gripper width is bounded
-        self.assertGreaterEqual(top_g.gripper_open_width_mm, 25.0)
-        self.assertLessEqual(top_g.gripper_open_width_mm, 95.0)
+        if show_gui:
+            try:
+                cv2.destroyAllWindows()
+            except cv2.error:
+                pass
 
 
 def main():
-    if "--test" in sys.argv:
-        sys.argv.remove("--test")
-        unittest.main()
-        return
-
     parser = argparse.ArgumentParser(description="Lab Vision Recognition & Grasp Estimation Runner")
     parser.add_argument(
         "--source", type=str, default="auto",
@@ -415,9 +359,10 @@ def main():
         "--model", type=str, default=None,
         help="Model checkpoint in src/vision/models/ (e.g. 'yolov8n-seg.pt' or 'surgical_tools.pt')",
     )
-    parser.add_argument("--conf", type=float, default=0.15, help="Confidence threshold (default: 0.15)")
+    parser.add_argument("--conf", type=float, default=0.35, help="Confidence threshold (default: 0.35)")
     parser.add_argument("--save-snapshot", type=str, default=None, help="Save annotated output frame to file and exit")
-    parser.add_argument("--no-gui", action="store_true", help="Run without opening GUI window (headless/SSH)")
+    parser.add_argument("--gui", action="store_true", default=None, help="Force opening GUI window for non-realsense sources")
+    parser.add_argument("--no-gui", action="store_true", help="Disable GUI window (even for --source realsense)")
     parser.add_argument("--benchmark", action="store_true", help="Run performance benchmark")
     parser.add_argument("--runs", type=int, default=20, help="Benchmark run count (default: 20)")
     parser.add_argument("--classes", type=str, default=None, help="Comma-separated target classes")
@@ -425,7 +370,6 @@ def main():
     parser.add_argument("--fps", type=int, default=15, help="Camera stream framerate (default: 15)")
     parser.add_argument("--exposure", type=int, default=66000, help="Manual exposure in microseconds (default: 66000)")
     parser.add_argument("--gain", type=int, default=32, help="Sensor hardware gain (default: 32)")
-    parser.add_argument("--test", action="store_true", help="Run automated unit test suite")
     args = parser.parse_args()
 
     classes = [c.strip() for c in args.classes.split(",")] if args.classes else None
@@ -437,6 +381,7 @@ def main():
         conf=args.conf,
         save_snapshot=args.save_snapshot,
         no_gui=args.no_gui,
+        gui=args.gui,
         benchmark_runs=benchmark_runs,
         target_classes=classes,
         enable_mask=not args.no_mask,

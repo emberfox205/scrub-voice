@@ -240,14 +240,14 @@ class GraspEstimator:
             tip_pt, tail_pt = (end_a, end_b) if end_a[1] <= end_b[1] else (end_b, end_a)
 
         # 5. Affordance Shank Offset
-        # For ringed instruments (scissors, hemostats, clamps): box-lock / shank pivot is ~38% from tip
+        # For ringed instruments (scissors, forceps/hemostats, clamps): box-lock / shank pivot is ~38% from tip
         # (accounting for the 1:2 blade-to-shank/ring length proportion of surgical instruments)
-        # For tweezers/forceps: center grip is ~50%
-        # For scalpels/knives: shank / neck grip is ~45%
+        # For spring tweezers/pickups: center grip is ~50%
+        # For scalpels/knives: shank / neck grip is ~45% (behind blade mount)
         label_lower = detection.label.lower()
-        if "scissor" in label_lower or "hemostat" in label_lower or "clamp" in label_lower:
+        if "scissor" in label_lower or "hemostat" in label_lower or "clamp" in label_lower or "forceps" in label_lower:
             ratio = 0.38
-        elif "forceps" in label_lower or "tweezer" in label_lower or "pickup" in label_lower:
+        elif "tweezer" in label_lower or "tweezers" in label_lower or "pickup" in label_lower:
             ratio = 0.50
         elif "pen" in label_lower or "brush" in label_lower:
             ratio = 0.45

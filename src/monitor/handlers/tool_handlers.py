@@ -1,6 +1,6 @@
 """
-Tool Handling Intent Handlers for Scrub-Voice Monitor.
-Tracks currently held surgical tool and arm parking state.
+Tool Handling Intent Pre-Processors for Scrub-Voice Monitor.
+Validates tool_identifier slots and delegates held_tool tracking to MonitorState.
 """
 
 from __future__ import annotations
@@ -8,34 +8,26 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict
 
-from src.monitor.handlers.registry import register_intent
 from src.monitor.state import MonitorState
 
 logger = logging.getLogger("monitor.handlers.tool")
 
 
-VALID_TOOLS = {"scalpel", "scissors", "hemostat", "forceps"}
-
-
-@register_intent("pick_tool")
 def handle_pick_tool(state: MonitorState, command: Dict[str, Any]) -> MonitorState:
     """Updates held surgical tool identifier. Robot telemetry remains decoupled from command dispatch."""
     slots = command.get("slots", {})
     tool_id = slots.get("tool_identifier")
     if tool_id is not None:
-        norm_tool = str(tool_id).strip().lower()
-        if norm_tool in VALID_TOOLS:
-            state.held_tool = norm_tool
+        if state.set_held_tool(str(tool_id)):
             logger.info("Held tool updated to: %s (actuator telemetry decoupled)", state.held_tool)
         else:
-            logger.warning("Rejected invalid tool_identifier: %r (valid: %s)", tool_id, VALID_TOOLS)
+            logger.warning("Rejected invalid tool_identifier: %r", tool_id)
     return state
 
 
-@register_intent("park_arm")
 def handle_park_arm(state: MonitorState, command: Dict[str, Any]) -> MonitorState:
-    """Clears held tool. Robot telemetry remains decoupled from command dispatch."""
-    state.held_tool = None
-    logger.info("Arm parked; held tool cleared.")
+    """Clears held tool and disengages software emergency interlock on return to IDLE."""
+    state.set_held_tool(None)
+    state.set_emergency(False)
+    logger.info("Arm parked; held tool and emergency interlock cleared.")
     return state
-

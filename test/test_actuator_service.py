@@ -145,5 +145,134 @@ class TestActuatorService(unittest.TestCase):
         self.assertEqual(len(received_events), 0)
 
 
+class TestActuatorServiceEmergencyPreemption(unittest.TestCase):
+    """Verifies real-time ZMQ emergency preemption against MuJoCo simulation shims."""
+
+    def setUp(self):
+        for p in Path("/tmp").glob("test_actuator_emg_bus*.ipc"):
+            p.unlink(missing_ok=True)
+        self.bus_addr = "ipc:///tmp/test_actuator_emg_bus.ipc"
+        self.zmq_context = zmq.Context()
+        self.pub_sock = self.zmq_context.socket(zmq.PUB)
+        self.pub_sock.bind(self.bus_addr)
+
+        from src.actuators.context import RobotState
+        from src.actuators.hal import reset_shared_sim
+        reset_shared_sim()
+        self.RobotState = RobotState
+        self.context = ActuatorContext(waypoints_path=WAYPOINTS_PATH, sim=True, headless=True)
+        self.service = ActuatorService(bus_addr=self.bus_addr, context=self.context)
+        self.service.start()
+        time.sleep(0.3)
+
+    def tearDown(self):
+        self.service.stop()
+        self.pub_sock.close(linger=0)
+        self.zmq_context.term()
+        from src.actuators.hal import reset_shared_sim
+        reset_shared_sim()
+        for p in Path("/tmp").glob("test_actuator_emg_bus*.ipc"):
+            p.unlink(missing_ok=True)
+
+    def test_halt_and_clear_emergency_abort_inflight_pick_tool(self):
+        """halt_emergency aborts a running pick_tool move; clear_emergency moves to home_pose staying EMERGENCY."""
+        results = []
+        self.service.add_result_listener(lambda cmd, res: results.append((cmd, res)))
+
+        # Move arm away from home first via tray_pose so pick_tool transit_home has real travel time
+        self.context.rtde_c.moveJ(self.context.waypoints["tray_pose"]["joints_rad"], speed=1.5, acceleration=1.5)
+
+        # Start slow pick_tool on TOOL_HANDLING
+        pick_cmd = {
+            "command_id": "cmd_pick_slow_001",
+            "timestamp": time.time(),
+            "intent": "pick_tool",
+            "category": "TOOL_HANDLING",
+            "status": "EXECUTE",
+            "slots": {"tool_identifier": "scalpel"},
+            "speed": 0.1,
+        }
+        with patch("src.actuators.pipeline.acquire_and_estimate_grasp") as mock_vision:
+            self.pub_sock.send_multipart([b"TOOL_HANDLING", orjson.dumps(pick_cmd)])
+
+            # Wait until pick_tool actually enters BUSY and begins moving
+            for _ in range(40):
+                if self.context.state == self.RobotState.BUSY and self.context.rtde_c.isMoving():
+                    break
+                time.sleep(0.02)
+            self.assertEqual(self.context.state, self.RobotState.BUSY)
+
+            # Fire halt_emergency on EMERGENCY topic mid-motion
+            halt_cmd = {
+                "command_id": "cmd_halt_preempt_001",
+                "timestamp": time.time(),
+                "intent": "halt_emergency",
+                "category": "EMERGENCY",
+                "status": "EXECUTE",
+                "slots": {},
+            }
+            t_halt = time.perf_counter()
+            self.pub_sock.send_multipart([b"EMERGENCY", orjson.dumps(halt_cmd)])
+
+            for _ in range(60):
+                if len(results) >= 2:
+                    break
+                time.sleep(0.02)
+            halt_elapsed = time.perf_counter() - t_halt
+
+            self.assertGreaterEqual(len(results), 2)
+            self.assertLess(halt_elapsed, 1.0)
+            self.assertEqual(self.context.state, self.RobotState.EMERGENCY)
+            # Vision phase must never have been reached after abort
+            mock_vision.assert_not_called()
+
+        # Now send clear_emergency -> moves to home_pose while remaining in EMERGENCY
+        clear_cmd = {
+            "command_id": "cmd_clear_after_halt_001",
+            "timestamp": time.time(),
+            "intent": "clear_emergency",
+            "category": "EMERGENCY",
+            "status": "EXECUTE",
+            "slots": {},
+            "speed": 1.0,
+        }
+        self.pub_sock.send_multipart([b"EMERGENCY", orjson.dumps(clear_cmd)])
+        for _ in range(100):
+            if any(c.get("command_id") == "cmd_clear_after_halt_001" for c, _ in results):
+                break
+            time.sleep(0.05)
+
+        clear_res = [r for c, r in results if c.get("command_id") == "cmd_clear_after_halt_001"]
+        self.assertEqual(len(clear_res), 1)
+        self.assertTrue(clear_res[0]["success"])
+        self.assertEqual(self.context.state, self.RobotState.EMERGENCY)
+
+        # Verify arm arrived near home_pose
+        actual_q = self.context.rtde_r.getActualQ()
+        home_q = self.context.waypoints["home_pose"]["joints_rad"]
+        self.assertLess(max(abs(a - b) for a, b in zip(actual_q, home_q)), 0.05)
+
+        # Finally park_arm unlocks back to IDLE
+        park_cmd = {
+            "command_id": "cmd_park_unlock_001",
+            "timestamp": time.time(),
+            "intent": "park_arm",
+            "category": "TOOL_HANDLING",
+            "status": "EXECUTE",
+            "slots": {},
+            "speed": 1.0,
+        }
+        self.pub_sock.send_multipart([b"TOOL_HANDLING", orjson.dumps(park_cmd)])
+        for _ in range(100):
+            if any(c.get("command_id") == "cmd_park_unlock_001" for c, _ in results):
+                break
+            time.sleep(0.05)
+
+        park_res = [r for c, r in results if c.get("command_id") == "cmd_park_unlock_001"]
+        self.assertEqual(len(park_res), 1)
+        self.assertTrue(park_res[0]["success"])
+        self.assertEqual(self.context.state, self.RobotState.IDLE)
+
+
 if __name__ == "__main__":
     unittest.main()
