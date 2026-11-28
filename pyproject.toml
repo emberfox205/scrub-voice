@@ -25,13 +25,9 @@ dependencies = [
     # NLU & Machine Learning
     "torch>=2.0.0",
     "torchaudio>=2.0.0",
-    "transformers>=4.38.0",
-    "sentence-transformers>=2.7.0",
     "setfit>=1.0.3",
     "scikit-learn>=1.3.0",
     "onnxruntime>=1.15.0",
-    "onnx>=1.14.0",
-    "onnxscript>=0.1.0",
     "psutil>=5.9.0",
 
     # ASR (vosk is Linux/Raspberry Pi only; faster-whisper is cross-platform)
@@ -40,19 +36,29 @@ dependencies = [
     "requests>=2.31.0",
     "jiwer>=3.0.4",
 
-    # Utilities & Simulation
+    # Vision & Simulation
+    "opencv-python>=4.6.0",
     "mujoco>=3.1.0",
-    "certifi>=2026.10.19",
 ]
 
 [project.optional-dependencies]
 vision = [
-    "opencv-python>=4.6.0",
     "ultralytics>=8.0.0",
     "pyrealsense2>=2.50.0; platform_machine != 'armv7l'",
 ]
+vision-tools = [
+    "open3d>=0.18.0",
+    "pillow-heif>=0.16.0",
+    "pycocotools>=2.0.7",
+    "pyyaml>=6.0",
+]
 robot = [
     "ur-rtde>=1.6.5",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
 ]
 
 [tool.uv]
@@ -89,4 +95,35 @@ filterwarnings = [
     "ignore::DeprecationWarning",
     "ignore::UserWarning",
 ]
+
+[tool.deptry]
+known_first_party = [
+    "src",
+    "test",
+    "dsp",
+    "asr",
+    "nlu",
+    "actuators",
+    "monitor",
+    "orchestrator",
+    "vision",
+    "source",
+    "mock_publisher",
+]
+ignore_notebooks = true
+exclude = ["venv", "\\.venv", "hardware", "data", "docs"]
+
+[tool.deptry.package_module_name_map]
+pyzmq = ["zmq"]
+scikit-learn = ["sklearn"]
+opencv-python = ["cv2"]
+ur-rtde = ["rtde_control", "rtde_receive"]
+pyyaml = ["yaml"]
+pillow-heif = ["pillow_heif"]
+uvicorn = ["uvicorn"]
+websockets = ["websockets"]
+
+[tool.deptry.per_rule_ignores]
+DEP001 = ["df", "PIL"]
+DEP002 = ["websockets", "pytest"]
 
