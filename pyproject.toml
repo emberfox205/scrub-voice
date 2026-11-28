@@ -72,6 +72,8 @@ torchaudio = { index = "pytorch-cpu" }
 testpaths = ["test", "src"]
 python_files = ["test_*.py"]
 addopts = [
+    "-p", "no:launch_testing",
+    "-p", "no:launch_ros",
     "--ignore=test/test_asr_audio.py",
     "--ignore=test/test_dsp_listen.py",
     "--ignore=test/test_denoiser_eval.py",
