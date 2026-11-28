@@ -6,56 +6,20 @@
 
 ---
 
-## Helper Execution Commands
+## Quick CLI Reference
 
-```bash
-# ------------------------------------------------------------------------------
-# 1. Fast CI/CD Smoke Benchmark (< 5s runtime, no weights or microphones needed)
-# ------------------------------------------------------------------------------
-python test/benchmarks/bench_smoke.py
-
-# With neural SetFit weight loading included:
-python test/benchmarks/bench_smoke.py --with-nlu
-
-# ------------------------------------------------------------------------------
-# 2. Isolated Subsystem Benchmarks
-# ------------------------------------------------------------------------------
-# IPC: ZeroMQ transport latency, HWM socket saturation, priority preemption:
-python test/benchmarks/bench_ipc.py --reps-ipc 500 --out results/ipc
-
-# DSP: Beamforming & Denoising RTF, SI-SDR gain, and DOA angle estimation:
-python test/benchmarks/bench_dsp.py --synthetic 10 --reps 50 --snr-sweep 20,15,10,5,0 --out results/dsp
-
-# NLU: Intent accuracy, slot match, Wilson 95% CIs, and thread scaling sweep:
-python test/benchmarks/bench_nlu.py --reps-nlu 5 --nlu-thread-sweep --out results/nlu
-
-# ASR: Vosk constrained grammar vs open vocabulary WER and finalize latency:
-python test/benchmarks/bench_asr.py --manifest data/bench/manifest.jsonl --asrs vosk_grammar,vosk_open --out results/asr
-
-# ------------------------------------------------------------------------------
-# 3. System-Level, Live & Soak Benchmarks
-# ------------------------------------------------------------------------------
-# End-to-End: Full pipeline post-speech latency across 5-way ablation matrix:
-python test/benchmarks/bench_e2e.py --synthetic 10 --snr-sweep 15,10,5,0 --out results/e2e
-
-# Live: Real-time 10-second capture from 6-mic array on Raspberry Pi 4:
-python test/benchmarks/bench_live.py --live-seconds 10 --live-device 1 --live-channels 8 --out results/live
-
-# Soak: 2-Hour continuous burn-in testing RSS memory leak and latency drift:
-python test/benchmarks/bench_soak.py --soak-minutes 120 --synthetic 10 --out results/soak
-
-# ------------------------------------------------------------------------------
-# 4. Master Orchestrator (Full Academic Evaluation)
-# ------------------------------------------------------------------------------
-python test/benchmark_suite.py \
-  --manifest data/bench/manifest.jsonl \
-  --noise-wav data/noise/or_noise.wav \
-  --scope both \
-  --baselines \
-  --seeds 3 \
-  --tag paper_eval \
-  --out results/full_eval
-```
+| Scope | Command |
+| :--- | :--- |
+| **Fast CI/CD Smoke (< 5s)** | `python test/benchmarks/bench_smoke.py` |
+| **Smoke + SetFit Weights** | `python test/benchmarks/bench_smoke.py --with-nlu` |
+| **IPC Microbenchmark** | `python test/benchmarks/bench_ipc.py --reps-ipc 500 --out results/ipc` |
+| **Isolated DSP Sweep** | `python test/benchmarks/bench_dsp.py --synthetic 10 --reps 50 --snr-sweep 20,15,10,5,0 --out results/dsp` |
+| **Isolated NLU Sweep** | `python test/benchmarks/bench_nlu.py --reps-nlu 5 --nlu-thread-sweep --out results/nlu` |
+| **Isolated ASR Eval** | `python test/benchmarks/bench_asr.py --manifest data/bench/manifest.jsonl --asrs vosk_grammar,vosk_open --out results/asr` |
+| **E2E Pipeline Ablation** | `python test/benchmarks/bench_e2e.py --synthetic 10 --snr-sweep 15,10,5,0 --out results/e2e` |
+| **Live Capture (Pi 4)** | `python test/benchmarks/bench_live.py --live-seconds 10 --live-device 1 --live-channels 8 --out results/live` |
+| **2-Hour Soak Test** | `python test/benchmarks/bench_soak.py --soak-minutes 120 --synthetic 10 --out results/soak` |
+| **Master Orchestrator** | `python test/benchmark_suite.py --manifest data/bench/manifest.jsonl --noise-wav data/noise/or_noise.wav --scope both --baselines --seeds 3 --tag paper_eval --out results/full_eval` |
 
 ---
 
@@ -100,7 +64,6 @@ Every runner checks observed measurements against the formal system budgets defi
 | **E2E Post-Speech** | $\le 500\text{ ms}$ | Last chunk DSP + ASR finalize + NLU + IPC | `bench_e2e`, `bench_live` |
 | **Peak Memory (RSS)** | $\le 800\text{ MB}$ | Total system resident memory footprint | `bench_soak`, `benchmark_suite` |
 | **Memory Leak Drift** | $< 5.0\text{ MB/h}$ | Linear regression slope over process RSS | `bench_soak` |
-| **Emergency Rank** | Rank 0 | Emergency commands preempt queued normal commands | `bench_ipc` |
 
 ---
 
@@ -121,7 +84,6 @@ python test/benchmarks/bench_smoke.py --with-nlu
 Evaluates POSIX IPC (`ipc://`), TCP loopback (`tcp://127.0.0.1`), and raw `AF_UNIX` socketpairs across command envelopes (256 B), small payloads (4 KB), and audio chunks (32 KB):
 * **One-Way Transit Latency:** Mean, p50, p95, p99 across `--reps-ipc` iterations.
 * **Throughput:** Sustained message rate (msgs/sec) under burst pressure.
-* **Emergency Preemption Test:** Injects 1 emergency command behind 45 queued normal commands before starting dispatcher; passes if emergency command is published with Rank 0.
 * **HWM Burst & Drop Policy:** Tests socket resilience under 200 non-blocking sends.
 * **Malformed Payload Containment:** Sends 8 corrupt envelopes (truncated, bad types, missing keys) and asserts all route to `ERROR` topic with zero leaks.
 
@@ -243,4 +205,28 @@ All outputs are saved to `results/bench_<timestamp>[_tag]/`:
 | **`fig_e2e_latency_cdf.png`** | PNG / PDF | Cumulative distribution plot of post-speech latency across variants with the 500 ms budget line. |
 | **`fig_wer_vs_snr.png`** | PNG / PDF | Multi-curve graph showing Word Error Rate resilience across SNR degradation. |
 | **`live_capture.wav`** | WAV | Raw multi-channel recording saved during `--mode live` runs. |
+
+---
+
+## 7. Implementation Reference & Assumptions
+
+### 7.1 Dataset Manifest Schema (`--manifest`, JSONL)
+
+One utterance per line:
+
+```json
+{"audio": "clips/a.wav", "text": "zoom in two times", "intent": "zoom_display", "status": "EXECUTE", "slots": {"direction": "IN", "factor": 2.0}, "azimuth": 30}
+```
+
+- `audio` is resolved relative to the manifest and resampled to 16 kHz.
+- **Mono clean audio** triggers far-field plane-wave circular array simulation (`--mic-radius`, default `0.043 m`, `diffuse_ratio` default `0.5` + directional interferer 60°–300° away), providing ground truth for SI-SDR and DOA.
+- **Multichannel audio** is treated as a real array recording (no SNR sweep or clean reference; latency, WER, and NLU metrics apply).
+- `status` is `EXECUTE` or `OUT-OF-DOMAIN` (OOD items are scored on rejection).
+
+### 7.2 Plugin Contract & Statistical Methodology
+
+- **Plugins:** Attach custom repo components via `--plugin repo_beamformer=src.dsp.<module>:<Class>`, `--plugin repo_denoiser=src.dsp.denoise.<module>:<Class>`, or `--plugin repo_asr=src.asr.<module>:<Class>`.
+- **Statistics:** Latency/RTF/SI-SDR report mean, std, min, max, p50, p90, p95, p99, and 95% percentile-bootstrap CIs; WER uses 1,000-sample bootstrap CIs; proportions (accuracy, FAR, FRR, slot match) use Wilson 95% score intervals; variant comparisons use paired Wilcoxon signed-rank tests with Holm-Bonferroni correction across identical `--seeds`.
+- **Resource Instrumentation:** `ResourceSampler` polls per-core CPU %, process/child RSS, SoC temperature (`/sys/class/thermal`), and `vcgencmd get_throttled` flags at 250 ms intervals.
+- **Limitations:** Simulated sweeps assume far-field plane waves without reverberation or moving talkers; complement simulated sweeps with real multichannel recordings or `--mode live` captures.
 

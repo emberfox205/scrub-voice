@@ -13,18 +13,17 @@ scrub-voice/
 ├── AGENTS.md
 ├── LICENSE
 ├── README.md
-├── requirements.txt
+├── pyproject.toml
+├── requirements.txt             # Auto-generated via `uv export`
+├── uv.lock
 ├── data/
 │   ├── asr/
 │   ├── dsp/
 │   └── vision/
 ├── docs/
-├── evaluations/
-│   ├── asr/
-│   ├── dsp/
-│   ├── full-pipe/
-│   ├── nlu/
-│   └── orchestrator/
+│   ├── PROJ_WS26.md
+│   ├── guides/                  # Living operational & module guides
+│   └── reports/                 # Point-in-time reports, ADRs, findings
 ├── schemas/
 ├── src/
 │   ├── actuators/
@@ -58,18 +57,11 @@ scrub-voice/
 
 ### `docs/`
 
-* **Purpose:** Technical guides, hardware deployment manuals, workflow policies, and project documentation.
-* **Rule:** All markdown documentation files (except the root `README.md`) must reside here and follow the uppercase naming convention (`LIKE_THIS.md`).
-
-### `evaluations/`
-
-* **Purpose:** Empirical edge performance benchmarks, latency profiling, metric definitions, and recommendations for subsystem improvements across all pipeline modules.
+* **Purpose:** Technical guides, hardware deployment manuals, workflow policies, and project reports.
 * **Subdirectories:**
-  * `dsp/`: Multi-channel beamforming, DeepFilterNet suppression, and Silero VAD gating.
-  * `asr/`: Vosk grammar FST decoding, token posterior confidence, and vocabulary expansion.
-  * `nlu/`: SetFit transformer latency, ARM thread scaling, and Draft 2020-12 schema validation.
-  * `orchestrator/`: ZeroMQ IPC dual-channel priority transit, LVC state caching, and watchdog failover.
-  * `full-pipe/`: End-to-end voice-to-display latency budgets, RAM footprint, and clinical ergonomics.
+  * `guides/`: Living operational manuals, subsystem guides, and CLI references.
+  * `reports/`: Frozen point-in-time benchmark reports, experiment findings, ADRs, and design specs.
+* **Rule:** All markdown documentation files (except the root `README.md` and module-internal notes) reside here and follow the uppercase naming convention (`LIKE_THIS.md`). `docs/PROJ_WS26.md` is kept at the `docs/` root as the semester project overview.
 
 ### `proposal/`
 

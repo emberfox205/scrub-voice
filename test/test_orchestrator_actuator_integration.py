@@ -29,7 +29,6 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 WAYPOINTS_PATH = REPO_ROOT / "src" / "actuators" / "waypoints.json"
 
 TEST_NLU_ADDR = "ipc:///tmp/test_integ_nlu.ipc"
-TEST_PRIO_ADDR = "ipc:///tmp/test_integ_prio.ipc"
 TEST_BUS_ADDR = "ipc:///tmp/test_integ_bus.ipc"
 TEST_SNAP_ADDR = "ipc:///tmp/test_integ_snap.ipc"
 
@@ -43,7 +42,6 @@ class TestOrchestratorActuatorIntegration(unittest.TestCase):
         # 1. Initialize CommandDispatcher
         self.dispatcher = CommandDispatcher(
             nlu_addr=TEST_NLU_ADDR,
-            nlu_priority_addr=TEST_PRIO_ADDR,
             bus_addr=TEST_BUS_ADDR,
             snapshot_addr=TEST_SNAP_ADDR,
         )

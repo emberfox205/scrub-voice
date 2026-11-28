@@ -55,7 +55,7 @@ All intents follow a strict **verb-first** naming convention and are bound to 5 
 
 | Intent | Spoken Examples | Required Slots | Optional Slots | Default Values & Omission Behavior | Subsystem Actuation |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`pick_tool`** | *"Hand scalpel"*, *"Pass the iris scissors"*, *"Give me the clamp"* | `tool_identifier`: `string`<br>Allowed: `["scalpel", "scissors", "hemostat", "forceps"]` | *(none)* | **No default**. If tool entity cannot be resolved, NLU flags `status: "AMBIGUOUS"`. Robot will not move. | Transitions UR10e to tool tray, detects $(X, Y, \theta)$ via 2D homography, clamps tool, and presents at handover waypoint. |
+| **`pick_tool`** | *"Hand scalpel"*, *"Pass the iris scissors"*, *"Give me the clamp"* | `tool_identifier`: `string`<br>Allowed: `["scalpel", "scissors", "forceps", "tweezers"]` | *(none)* | **No default**. If tool entity cannot be resolved, NLU flags `status: "AMBIGUOUS"`. Robot will not move. | Transitions UR10e to tool tray, detects $(X, Y, \theta)$ via 2D homography, clamps tool, and presents at handover waypoint. |
 | **`park_arm`** | *"Park arm"*, *"Standby robot"*, *"Retract arm"* | *(none)* | *(none)* | Parameterless (`slots: {}` enforced by schema). | Safely moves arm in joint space (`moveJ`) to standby parking pose outside surgical field. |
 
 ---
@@ -66,7 +66,7 @@ Emergency commands always enforce `priority: "HIGH"` and take immediate preceden
 
 | Intent | Spoken Examples | Required Slots | Optional Slots | Default Values & Omission Behavior | Subsystem Actuation |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`clear_emergency`** | *"Emergency clear"*, *"Clear area"*, *"Back off"* | *(none)* | *(none)* | Parameterless (`slots: {}` enforced by schema). | Immediate high-speed Cartesian vertical ascent ($+Z$) to evacuate the surgical cavity to safe height. |
+| **`clear_emergency`** | *"Emergency clear"*, *"Clear area"*, *"Back off"* | *(none)* | *(none)* | Parameterless (`slots: {}` enforced by schema). | Stops active motion and evacuates the arm to `emergency_clear_pose` (`home_pose` fallback) while keeping `RobotState.EMERGENCY` engaged. Execute `park_arm` to reset to `IDLE`. |
 | **`halt_emergency`** | *"Emergency stop"*, *"Halt robot"*, *"Freeze"* | *(none)* | *(none)* | Parameterless (`slots: {}` enforced by schema). | Immediate hard stop via RTDE joint brake hold. All motion freezes instantaneously. |
 
 ---
@@ -131,10 +131,12 @@ SYNONYM_MAP = {
     "iris": "scissors",
     "metz": "scissors",
     "metzenbaum": "scissors",
-    "clamp": "hemostat",
-    "snap": "hemostat",
-    "tweezers": "forceps",
-    "pickups": "forceps"
+    "hemostat": "forceps",
+    "clamp": "forceps",
+    "snap": "forceps",
+    "pickups": "forceps",
+    "tweezers": "tweezers",
+    "tweezer": "tweezers"
 }
 
 def resolve_tool(raw_tool_token: str) -> str:

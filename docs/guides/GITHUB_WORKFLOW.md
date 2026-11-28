@@ -16,4 +16,5 @@
 
 > [!Note]
 > - Only open a PR after you are sure that the codes are stable and will not break existing features.
-> - Never (force) pushes directly to `main`.
+> - Never (force) push directly to `main`.
+> - If you added or updated Python dependencies in `pyproject.toml`, run `uv lock && uv export --no-hashes --all-extras -o requirements.txt` before committing.

@@ -42,6 +42,17 @@ dependencies = [
 
     # Utilities & Simulation
     "mujoco>=3.1.0",
+    "certifi>=2026.10.19",
+]
+
+[project.optional-dependencies]
+vision = [
+    "opencv-python>=4.6.0",
+    "ultralytics>=8.0.0",
+    "pyrealsense2>=2.50.0; platform_machine != 'armv7l'",
+]
+robot = [
+    "ur-rtde>=1.6.5",
 ]
 
 [tool.uv]
@@ -60,16 +71,17 @@ torchaudio = { index = "pytorch-cpu" }
 [tool.pytest.ini_options]
 testpaths = ["test", "src"]
 python_files = ["test_*.py"]
-ignore = [
-    "test/test_asr_audio.py",
-    "test/test_dsp_listen.py",
-    "test/test_denoiser_eval.py",
-    "test/test_monitor_prompt.py",
-    "src/dsp/test/live_vad_hardware.py",
-    "src/dsp/test/live_streamer_vad.py",
-    "src/dsp/test/live_vad_localizer.py",
-    "src/dsp/test/live_beamformer_integration.py",
-    "src/dsp/test/plot_spatial_spectrum.py",
+addopts = [
+    "--ignore=test/test_asr_audio.py",
+    "--ignore=test/test_dsp_listen.py",
+    "--ignore=test/test_denoiser_eval.py",
+    "--ignore=test/test_monitor_prompt.py",
+    "--ignore=test/test_vision_grasp.py",
+    "--ignore=src/dsp/test/live_vad_hardware.py",
+    "--ignore=src/dsp/test/live_streamer_vad.py",
+    "--ignore=src/dsp/test/live_vad_localizer.py",
+    "--ignore=src/dsp/test/live_beamformer_integration.py",
+    "--ignore=src/dsp/test/plot_spatial_spectrum.py",
 ]
 filterwarnings = [
     "ignore::DeprecationWarning",

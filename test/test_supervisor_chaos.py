@@ -52,13 +52,13 @@ class TestSupervisorChaos(unittest.TestCase):
             wav_path=None,
             host="127.0.0.1",
             port=TEST_PORT,
-            enable_dsp=False,  # Run MONITOR + NLU + ASR
+            enable_dsp=False,  # Run DISPATCHER + MONITOR + NLU + ASR
             max_restarts=3,
         )
         cls.sup_thread = threading.Thread(target=cls._run_supervisor, daemon=True)
         cls.sup_thread.start()
 
-        # Wait until all initial pipeline services (MONITOR, NLU, ASR) are spawned and warmed up
+        # Wait until all initial pipeline services (DISPATCHER, MONITOR, NLU, ASR) are spawned and warmed up
         is_ready = cls.supervisor.wait_until_ready(timeout=100.0)
         if not is_ready:
             raise RuntimeError("Supervisor pipeline services failed to reach ready state within 100s")
@@ -90,7 +90,7 @@ class TestSupervisorChaos(unittest.TestCase):
 
     def test_01_all_services_alive(self):
         """Verify managed services have active PIDs."""
-        for name in ["MONITOR", "NLU", "ASR"]:
+        for name in ["DISPATCHER", "MONITOR", "NLU", "ASR"]:
             spec = self.supervisor.services.get(name)
             self.assertIsNotNone(spec, f"Service {name} spec missing")
             self.assertIsNotNone(spec.process, f"Service {name} process not started")

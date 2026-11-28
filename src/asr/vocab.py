@@ -39,7 +39,7 @@ INTENT_TERMS: dict[str, list[str]] = {
         "hand", "pass", "give me",
         "scalpel", "scissors", "hemostat", "forceps",
         "knife", "ten blade", "blade", "iris", "metz", "metzenbaum",
-        "clamp", "snap", "tweezers", "pickups",
+        "clamp", "snap", "tweezers", "tweezer", "pickups",
         "bring", "need", "pickup", "artery forceps", "tissue forceps", "surgical scissors",
     ],
     "park_arm": ["park", "standby", "retract", "arm", "robot",

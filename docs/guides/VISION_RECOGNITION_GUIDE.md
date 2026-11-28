@@ -4,6 +4,17 @@ This guide documents the vision subsystem located in `src/vision/` for real-time
 
 ---
 
+## Quick CLI Reference
+
+| Task | Command |
+| :--- | :--- |
+| **Test on Sample Image** | `python test/test_vision_grasp.py --source data/vision/desk.jpg` |
+| **Live RealSense Stream** | `python test/test_vision_grasp.py --source realsense` |
+| **Latency Benchmark (50 runs)** | `python test/test_vision_grasp.py --source data/vision/desk.jpg --benchmark --runs 50` |
+| **Run Automated Integration Tests** | `python test/test_vision_grasp.py --test` |
+
+---
+
 ## 1. System Architecture
 
 ```mermaid
@@ -94,25 +105,31 @@ The detector automatically resolves checkpoints relative to `src/vision/models/`
 pip install ultralytics
 ```
 
-### Switching Checkpoints via `--model`
+### Active Checkpoint & Switching via `--model`
 
-You can seamlessly switch between models using the `--model` flag:
+By default, the system loads the specialized fine-tuned surgical checkpoint:
+`src/vision/models/surgical_tools_seg.pt`
 
-1. **Everyday Lab Demonstration Model (COCO)**:
+You can seamlessly switch models using the `--model` flag across `mission_runner.py` and `test_vision_grasp.py`:
+
+1. **Default Production Model (Specialized Surgical Instruments)**:
 
    ```bash
+   # Automatically uses surgical_tools_seg.pt by default (or explicitly passed)
+   python3 src/actuators/mission_runner.py --target scalpel --sim
+   python3 test/test_vision_grasp.py --source tray.jpg --model surgical_tools_seg.pt
+   ```
+
+   *Recognizes actual surgical instruments: `scalpel`, `scissors`, `forceps` (clamps & hemostats), `tweezers` (spring pickups).*
+
+2. **Lab Proxy Demonstration Model (Generic COCO)**:
+
+   ```bash
+   python3 src/actuators/mission_runner.py --target scissors --model yolov8n-seg.pt --sim
    python3 test/test_vision_grasp.py --source data/vision/desk.jpg --model yolov8n-seg.pt
    ```
 
-   *Recognizes common lab objects (scissors, cutlery, proxies).*
-2. **Fine-Tuned Surgical Model (Roboflow / Custom Checkpoint)**:
-   Place your downloaded surgical `.pt` or `.onnx` weights into `src/vision/models/` (e.g. `surgical_tools.pt`), and run:
-
-   ```bash
-   python3 test/test_vision_grasp.py --source tray.jpg --model surgical_tools.pt
-   ```
-
-   *Recognizes actual surgical instruments: `scalpel`, `scissors`, `hemostat`, `forceps`.*
+   *Recognizes common everyday proxy objects (kitchen scissors, cutlery, knives).*
 
 ---
 

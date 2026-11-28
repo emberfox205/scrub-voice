@@ -31,7 +31,7 @@ logger = logging.getLogger("vision.detector")
 # Path to local models directory
 MODELS_DIR = Path(__file__).resolve().parent / "models"
 MODELS_DIR.mkdir(parents=True, exist_ok=True)
-DEFAULT_MODEL_NAME = "yolov8n-seg.pt"
+DEFAULT_MODEL_NAME = "surgical_tools_seg.pt"
 
 DEFAULT_EXTRINSICS_PATH = (
     Path(__file__).resolve().parent.parent / "actuators" / "camera_extrinsics.json"
@@ -61,6 +61,14 @@ DEFAULT_SURGICAL_CLASSES = {
     "tweezers",
     "hemostat",
     "needle_driver",
+}
+
+# Aliases and semantic expansions when filtering detection targets
+TARGET_CLASS_EXPANSIONS = {
+    "forceps": ["forceps", "hemostat", "clamp"],
+    "tweezers": ["tweezers", "tweezer", "forceps"],
+    "hemostat": ["forceps", "hemostat", "clamp"],
+    "clamp": ["forceps", "hemostat", "clamp"],
 }
 
 
@@ -202,34 +210,43 @@ class ToolDetector:
     def __init__(
         self,
         model_name: Optional[str] = None,
-        conf_threshold: float = 0.20,
+        conf_threshold: float = 0.35,
+        iou_threshold: float = 0.60,
+        agnostic_nms: bool = True,
         exclusion_polygon: Optional[List[Tuple[float, float]]] = None,
         enable_mask: bool = True,
         allow_fallback: bool = True,
+        use_sim_detector: bool = False,
     ) -> None:
         """
         Args:
-            model_name: Checkpoint filename in src/vision/models/ (e.g. 'surgical_tools.pt').
+            model_name: Checkpoint filename in src/vision/models/ (e.g. 'surgical_tools_seg.pt').
             conf_threshold: Minimum confidence score to retain detection.
+            iou_threshold: NMS IoU suppression threshold.
+            agnostic_nms: Suppress overlapping boxes across different classes on the same tool.
             exclusion_polygon: Optional custom normalized polygon [(x, y), ...] for gripper blindspot.
             enable_mask: Whether to mask out the robot gripper corner (default: True).
             allow_fallback: Allow color-based segmentation fallback if YOLO unavailable.
+            use_sim_detector: Force MuJoCo color/contour detector instead of real-camera YOLO weights.
         """
-        if not HAS_ULTRALYTICS and not allow_fallback:
+        if not HAS_ULTRALYTICS and not allow_fallback and not use_sim_detector:
             raise ImportError(
                 "The 'ultralytics' package is required for ToolDetector. "
                 "Install it using: pip install ultralytics"
             )
 
         self.conf_threshold = conf_threshold
+        self.iou_threshold = iou_threshold
+        self.agnostic_nms = agnostic_nms
         self.enable_mask = enable_mask
+        self.use_sim_detector = use_sim_detector
         self.exclusion_polygon = load_exclusion_polygon(exclusion_polygon) if enable_mask else None
         self.checkpoint_path = resolve_model_path(model_name)
         self.model = None
-        self.model_name = self.checkpoint_path.name if self.checkpoint_path else "color_fallback"
-        self.model_path = str(self.checkpoint_path) if self.checkpoint_path else ""
+        self.model_name = "sim_color_detector" if use_sim_detector else (self.checkpoint_path.name if self.checkpoint_path else "color_fallback")
+        self.model_path = "" if use_sim_detector else (str(self.checkpoint_path) if self.checkpoint_path else "")
 
-        if HAS_ULTRALYTICS:
+        if HAS_ULTRALYTICS and not use_sim_detector:
             try:
                 self.model = YOLO(str(self.checkpoint_path))
                 self.model_name = self.checkpoint_path.name
@@ -260,7 +277,15 @@ class ToolDetector:
             List of DetectionResult instances sorted by confidence descending.
         """
         h, w = image_bgr.shape[:2]
-        allowed = [c.lower() for c in target_classes] if target_classes else None
+        allowed = None
+        if target_classes:
+            allowed_set = set()
+            for c in target_classes:
+                c_low = c.lower()
+                allowed_set.add(c_low)
+                for exp in TARGET_CLASS_EXPANSIONS.get(c_low, []):
+                    allowed_set.add(exp.lower())
+            allowed = list(allowed_set)
 
         # Apply exclusion mask to blank out the physical gripper before inference
         infer_img = image_bgr
@@ -278,6 +303,8 @@ class ToolDetector:
             results = self.model.predict(
                 source=infer_img,
                 conf=self.conf_threshold,
+                iou=self.iou_threshold,
+                agnostic_nms=self.agnostic_nms,
                 verbose=False,
             )
             if results and results[0].boxes is not None and len(results[0].boxes) > 0:

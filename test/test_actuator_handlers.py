@@ -2,7 +2,7 @@
 """
 Unit Tests for Actuator Context and Modular Intent Handlers.
 
-Verifies state machine safety gating (IDLE/BUSY/FAULT), fault recovery via park_arm,
+Verifies state machine safety gating (IDLE/BUSY/FAULT/EMERGENCY), fault recovery via park_arm,
 operational mode switching, and handler execution with mock HAL interfaces.
 """
 
@@ -140,6 +140,89 @@ class TestActuatorContextAndHandlers(unittest.TestCase):
         self.mock_rtde_c.moveJ.assert_called()
         self.mock_gripper.close.assert_called()
 
+    def test_emergency_state_and_preemption_gating(self):
+        """EMERGENCY locks out normal commands; emergency intents preempt both BUSY and EMERGENCY."""
+        # 1. While BUSY, normal commands are blocked, but emergency commands can preempt
+        self.context.transition_to(RobotState.BUSY, task_name="pick_scalpel")
+        self.assertFalse(self.context.can_execute("pick_tool")[0])
+        self.assertFalse(self.context.can_execute("park_arm")[0])
+        self.assertTrue(self.context.can_execute("halt_emergency")[0])
+        self.assertTrue(self.context.can_execute("clear_emergency")[0])
+
+        # 2. Transition to EMERGENCY
+        self.context.transition_to(RobotState.EMERGENCY, error="Emergency halt triggered")
+        self.assertEqual(self.context.state, RobotState.EMERGENCY)
+        self.assertIn("Emergency halt", self.context.last_error)
+
+        # 3. Interlock: pick_tool blocked, clear_emergency/halt_emergency/park_arm allowed
+        can_pick, pick_msg = self.context.can_execute("pick_tool")
+        self.assertFalse(can_pick)
+        self.assertIn("EMERGENCY", pick_msg)
+
+        can_park, park_msg = self.context.can_execute("park_arm")
+        self.assertTrue(can_park)
+        self.assertIsNone(park_msg)
+
+        can_clear, clear_msg = self.context.can_execute("clear_emergency")
+        self.assertTrue(can_clear)
+        self.assertIsNone(clear_msg)
+
+        # 4. Mode switching is forbidden while in EMERGENCY
+        ok, mode_msg = self.context.switch_mode(OperationalMode.CAMERA_LIGHT)
+        self.assertFalse(ok)
+        self.assertIn("EMERGENCY", mode_msg)
+
+    def test_halt_and_clear_emergency_handlers_and_park_recovery(self):
+        """halt_emergency stops in place; clear_emergency moves to safe pose staying EMERGENCY; park_arm restores IDLE."""
+        self.context.held_tool = "scalpel"
+
+        # 1. halt_emergency calls stopJ and locks state in EMERGENCY
+        res_halt = handle_actuator_command(
+            self.context,
+            {"command_id": "cmd_halt_1", "intent": "halt_emergency", "status": "EXECUTE", "slots": {}},
+        )
+        self.assertTrue(res_halt["success"])
+        self.assertEqual(res_halt["intent"], "halt_emergency")
+        self.assertEqual(self.context.state, RobotState.EMERGENCY)
+        self.assertEqual(self.context.held_tool, "scalpel")
+        self.mock_rtde_c.stopJ.assert_called()
+
+        # 2. clear_emergency moves to home_pose fallback (no emergency_clear_pose yet), stays EMERGENCY
+        self.mock_rtde_c.moveJ.reset_mock()
+        res_clear = handle_actuator_command(
+            self.context,
+            {"command_id": "cmd_clear_1", "intent": "clear_emergency", "status": "EXECUTE", "slots": {}},
+        )
+        self.assertTrue(res_clear["success"])
+        self.assertEqual(res_clear["intent"], "clear_emergency")
+        self.assertEqual(self.context.state, RobotState.EMERGENCY)
+        self.assertEqual(self.context.held_tool, "scalpel")
+        self.mock_rtde_c.moveJ.assert_called_once()
+        called_q = self.mock_rtde_c.moveJ.call_args[0][0]
+        self.assertEqual(called_q, self.context.waypoints["home_pose"]["joints_rad"])
+
+        # 3. If emergency_clear_pose is added to waypoints, clear_emergency uses it
+        custom_safe_q = [0.1, -1.5, 1.4, -1.5, -1.5, 0.2]
+        self.context.waypoints["emergency_clear_pose"] = {"joints_rad": custom_safe_q}
+        self.mock_rtde_c.moveJ.reset_mock()
+        res_clear2 = handle_actuator_command(
+            self.context,
+            {"command_id": "cmd_clear_2", "intent": "clear_emergency", "status": "EXECUTE", "slots": {}},
+        )
+        self.assertTrue(res_clear2["success"])
+        self.assertEqual(self.context.state, RobotState.EMERGENCY)
+        self.assertEqual(self.mock_rtde_c.moveJ.call_args[0][0], custom_safe_q)
+
+        # 4. park_arm recovers from EMERGENCY back to IDLE
+        res_park = handle_actuator_command(
+            self.context,
+            {"command_id": "cmd_park_recover", "intent": "park_arm", "status": "EXECUTE", "slots": {}},
+        )
+        self.assertTrue(res_park["success"])
+        self.assertEqual(self.context.state, RobotState.IDLE)
+        self.assertIsNone(self.context.held_tool)
+        self.assertIsNone(self.context.last_error)
+
     def test_handle_command_status_validation(self):
         """Commands with status != EXECUTE must be safely rejected."""
         for status in ("AMBIGUOUS", "OUT-OF-DOMAIN", "ERROR"):
@@ -168,7 +251,7 @@ class TestActuatorContextAndHandlers(unittest.TestCase):
         self.assertIn("Unregistered intent", res["reason"])
 
     def test_pick_tool_validation_slots(self):
-        """pick_tool validates missing or invalid tool identifiers and normalizes aliases."""
+        """pick_tool validates missing, unknown, or non-canonical tool identifiers."""
         # 1. Missing slot
         cmd_missing = {
             "command_id": "cmd_pick_missing",
@@ -178,18 +261,21 @@ class TestActuatorContextAndHandlers(unittest.TestCase):
         }
         res_missing = handle_actuator_command(self.context, cmd_missing)
         self.assertFalse(res_missing["success"])
+        self.assertTrue(res_missing["rejected"])
         self.assertIn("Missing required slot", res_missing["reason"])
 
-        # 2. Unknown tool
-        cmd_unknown = {
-            "command_id": "cmd_pick_unknown",
-            "intent": "pick_tool",
-            "status": "EXECUTE",
-            "slots": {"tool_identifier": "laser_pointer"},
-        }
-        res_unknown = handle_actuator_command(self.context, cmd_unknown)
-        self.assertFalse(res_unknown["success"])
-        self.assertIn("Unknown tool", res_unknown["reason"])
+        # 2. Unknown or non-canonical alias tool (aliases are normalized upstream by NLU)
+        for bad_tool in ("laser_pointer", "knife", "hemostat"):
+            cmd_unknown = {
+                "command_id": f"cmd_pick_{bad_tool}",
+                "intent": "pick_tool",
+                "status": "EXECUTE",
+                "slots": {"tool_identifier": bad_tool},
+            }
+            res_unknown = handle_actuator_command(self.context, cmd_unknown)
+            self.assertFalse(res_unknown["success"])
+            self.assertTrue(res_unknown["rejected"])
+            self.assertIn("Unknown tool", res_unknown["reason"])
 
     @patch("src.actuators.handlers.tool_handlers.ToolRetrievalPipeline.execute")
     def test_pick_tool_successful_execution(self, mock_pipeline):
@@ -208,14 +294,41 @@ class TestActuatorContextAndHandlers(unittest.TestCase):
             "command_id": "cmd_pick_scalpel",
             "intent": "pick_tool",
             "status": "EXECUTE",
-            "slots": {"tool_identifier": "knife"},  # Alias for scalpel
+            "slots": {"tool_identifier": "scalpel"},
         }
         res = handle_actuator_command(self.context, cmd)
         self.assertTrue(res["success"])
+        self.assertFalse(res["rejected"])
         self.assertEqual(res["tool"], "scalpel")
         self.assertEqual(self.context.held_tool, "scalpel")
         self.assertEqual(self.context.state, RobotState.IDLE)
         mock_pipeline.assert_called_once()
+
+    @patch("src.actuators.handlers.tool_handlers.ToolRetrievalPipeline.execute")
+    def test_pick_tool_canonical_tools_execution(self, mock_pipeline):
+        """Canonical tools (tweezers, forceps) execute cleanly and restore IDLE state."""
+        for tool in ("tweezers", "forceps"):
+            mock_pipeline.return_value = MissionResult(
+                success=True,
+                target=tool,
+                phase="completed",
+                message=f"{tool} handover complete",
+                grip_detected=True,
+                handover_released=True,
+                elapsed_time_s=1.1,
+            )
+            self.context.state = RobotState.IDLE
+            cmd = {
+                "command_id": f"cmd_pick_{tool}",
+                "intent": "pick_tool",
+                "status": "EXECUTE",
+                "slots": {"tool_identifier": tool},
+            }
+            res = handle_actuator_command(self.context, cmd)
+            self.assertTrue(res["success"])
+            self.assertFalse(res["rejected"])
+            self.assertEqual(res["tool"], tool)
+            self.assertEqual(self.context.held_tool, tool)
 
     @patch("src.actuators.handlers.tool_handlers.ToolRetrievalPipeline.execute")
     def test_pick_tool_failure_enters_fault_state(self, mock_pipeline):

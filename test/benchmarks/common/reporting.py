@@ -163,7 +163,7 @@ def print_budget_table(report: Dict[str, Any]):
     if i.get("transport_status"):
         checks.append(("IPC transport", "-", f"p95<={BUDGETS['ipc_ms_max']} ms, >5k/s", i["transport_status"]))
     d = i.get("dispatcher", {})
-    for key, label in (("roundtrip_status", "Dispatcher round trip"), ("preemption_status", "Emergency preemption"), ("malformed_status", "Malformed payloads")):
+    for key, label in (("roundtrip_status", "Dispatcher round trip"), ("malformed_status", "Malformed payloads")):
         if key in d:
             checks.append((label, "-", "-", d[key]))
     e = S.get("e2e", {}).get("summary", {})

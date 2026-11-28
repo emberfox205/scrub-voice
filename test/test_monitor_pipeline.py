@@ -15,7 +15,7 @@ Verifies:
 3. FastAPI REST status endpoints and static dashboard delivery.
 4. WebSocket full-duplex streaming of live speech transcripts, EMR milestones,
    and emergency halt visual interlocks.
-5. True socket-level propagation through NLU dual-channel PUSH -> Dispatcher PULL -> PUB -> Monitor SUB.
+5. True socket-level propagation through NLU PUSH -> Dispatcher PULL -> PUB -> Monitor SUB.
 """
 
 import sys
@@ -44,7 +44,6 @@ except ImportError:
     from mock_publisher import MockCommandPublisher, PRESETS
 
 TEST_NLU_ADDR = "ipc:///tmp/test_pipe_nlu.ipc"
-TEST_NLU_PRIORITY_ADDR = "ipc:///tmp/test_pipe_nlu_priority.ipc"
 TEST_BUS_ADDR = "ipc:///tmp/test_pipe_bus.ipc"
 TEST_SNAPSHOT_ADDR = "ipc:///tmp/test_pipe_snapshot.ipc"
 
@@ -60,7 +59,6 @@ class TestMonitorPipeline(unittest.TestCase):
         # 1. Initialize and start Orchestrator Dispatcher with test IPC sockets in background thread
         cls.dispatcher = CommandDispatcher(
             nlu_addr=TEST_NLU_ADDR,
-            nlu_priority_addr=TEST_NLU_PRIORITY_ADDR,
             bus_addr=TEST_BUS_ADDR,
             snapshot_addr=TEST_SNAPSHOT_ADDR,
         )
@@ -72,16 +70,12 @@ class TestMonitorPipeline(unittest.TestCase):
         cls.normal_push = cls.client_ctx.socket(zmq.PUSH)
         cls.normal_push.connect(TEST_NLU_ADDR)
 
-        cls.priority_push = cls.client_ctx.socket(zmq.PUSH)
-        cls.priority_push.connect(TEST_NLU_PRIORITY_ADDR)
-
         # Allow ZeroMQ IPC pipes to bind and establish
         time.sleep(0.2)
 
     @classmethod
     def tearDownClass(cls):
         cls.normal_push.close(linger=0)
-        cls.priority_push.close(linger=0)
         cls.client_ctx.term()
         cls.dispatcher.stop()
         cls.disp_thread.join(timeout=2.0)
@@ -185,14 +179,14 @@ class TestMonitorPipeline(unittest.TestCase):
 
     def test_03_emergency_halt_and_clear_propagation(self):
         """
-        Emergency halt command sent over priority PUSH socket must broadcast and
-        toggle emergency_active flag in MonitorBridge.
+        Emergency halt and clear commands sent over NLU PUSH socket both keep
+        emergency_active=True in MonitorBridge; park_arm clears emergency_active.
         """
         bridge = MonitorBridge(bus_addr=TEST_BUS_ADDR, snapshot_addr=TEST_SNAPSHOT_ADDR)
         bridge.start(fetch_initial_snapshot=False)
         time.sleep(0.2)
 
-        # 1. Send halt_emergency via priority socket
+        # 1. Send halt_emergency
         halt_cmd = {
             "command_id": "cmd_halt_001",
             "timestamp": time.time(),
@@ -205,12 +199,12 @@ class TestMonitorPipeline(unittest.TestCase):
             "priority": "HIGH",
             "status": "EXECUTE",
         }
-        self.priority_push.send(orjson.dumps(halt_cmd))
+        self.normal_push.send(orjson.dumps(halt_cmd))
         time.sleep(0.2)
 
         self.assertTrue(bridge.state.emergency_active)
 
-        # 2. Send clear_emergency via priority socket
+        # 2. Send clear_emergency (evacuates arm while remaining interlocked)
         clear_cmd = {
             "command_id": "cmd_clear_001",
             "timestamp": time.time(),
@@ -223,7 +217,25 @@ class TestMonitorPipeline(unittest.TestCase):
             "priority": "HIGH",
             "status": "EXECUTE",
         }
-        self.priority_push.send(orjson.dumps(clear_cmd))
+        self.normal_push.send(orjson.dumps(clear_cmd))
+        time.sleep(0.2)
+
+        self.assertTrue(bridge.state.emergency_active)
+
+        # 3. Send park_arm to reset emergency interlock
+        park_cmd = {
+            "command_id": "cmd_park_001",
+            "timestamp": time.time(),
+            "latency_ms": 10.0,
+            "raw_transcript": "park arm",
+            "intent": "park_arm",
+            "category": "TOOL_HANDLING",
+            "slots": {},
+            "confidence": 0.999,
+            "priority": "NORMAL",
+            "status": "EXECUTE",
+        }
+        self.normal_push.send(orjson.dumps(park_cmd))
         time.sleep(0.2)
 
         self.assertFalse(bridge.state.emergency_active)
@@ -323,7 +335,7 @@ class TestMonitorPipeline(unittest.TestCase):
                 self.assertEqual(ws_msg["command"]["intent"], "log_event")
                 self.assertTrue(any(m["event_name"] == "incision made" for m in ws_msg["state"]["recent_milestones"]))
 
-                # 4. Verify emergency command deduplication (sent on both EMERGENCY and GLOBAL_EMERGENCY)
+                # 4. Verify emergency command delivery over EMERGENCY topic
                 halt_cmd = {
                     "command_id": "cmd_ws_halt_dedup_001",
                     "timestamp": time.time(),
@@ -336,7 +348,7 @@ class TestMonitorPipeline(unittest.TestCase):
                     "priority": "HIGH",
                     "status": "EXECUTE",
                 }
-                self.priority_push.send(orjson.dumps(halt_cmd))
+                self.normal_push.send(orjson.dumps(halt_cmd))
 
                 # Exactly one message should be received for this command_id
                 ws_halt_msg = ws.receive_json()
@@ -354,7 +366,6 @@ class TestMonitorPipeline(unittest.TestCase):
 
         publisher = MockCommandPublisher(
             nlu_addr=TEST_NLU_ADDR,
-            nlu_priority_addr=TEST_NLU_PRIORITY_ADDR,
         )
         sent_count = publisher.send_preset("routine", interval_sec=0.02)
         self.assertEqual(sent_count, len(PRESETS["routine"]))

@@ -21,6 +21,8 @@ This guide documents the CLI commands, parameters, and safety protocols for cont
 | **Run RG-2 Test Headless**             | MuJoCo (CI / Headless) | `python3 src/actuators/sim_ws/rg2_control.py --sim --headless --test`                   |
 | **Set RG-2 Gripper Width**             | Real Hardware          | `python3 src/actuators/sim_ws/rg2_control.py --width 45.0 --force 20.0`                 |
 | **Query RG-2 Gripper Status**          | Real Hardware          | `python3 src/actuators/sim_ws/rg2_control.py --status`                                  |
+| **Launch MuJoCo Interactive Console**  | MuJoCo Physics (GUI)   | `python -m src.actuators.sim_ws.mujoco_pipe_server`                                       |
+| **Run MuJoCo Kinematics Tests**        | MuJoCo (CI / Headless) | `pytest test/test_mujoco_sim.py -v`                                                       |
 
 ---
 
@@ -296,4 +298,30 @@ The test prompt console (`test/test_monitor_prompt.py`) provides operators with 
   python test/test_monitor_prompt.py --mode TOOL_HANDLING --pick-tool scalpel
   ```
 - **Interactive Mode Switching:** In the interactive console (`python test/test_monitor_prompt.py`), option `[M]` toggles between `TOOL_HANDLING` and `CAMERA_LIGHT`. Mode switching enforces an empty gripper safety interlock (arm must be parked before switching).
+
+---
+
+## 10. MuJoCo Interactive Pipe Server & Automated Verification
+
+For standalone physics simulation of the DeepMind Menagerie **UR-10e** arm and **OnRobot RG-2** 4-bar linkage CAD model (`src/actuators/mujoco/models/scene.xml`) without the full voice supervisor:
+
+### Launch Interactive 3D Viewer & Console
+
+```bash
+# Interactive 3D viewer (60 FPS wall-clock S-curve trajectories)
+python -m src.actuators.sim_ws.mujoco_pipe_server
+
+# Headless mode (CI / SSH without X11/Wayland)
+python -m src.actuators.sim_ws.mujoco_pipe_server --headless
+```
+
+Available console commands: `tray`, `home`, `open`, `close`, `status`, `exit`.
+
+### Automated Kinematics & Linkage Verification
+
+```bash
+pytest test/test_mujoco_sim.py -v
+```
+
+Validates model loading (19 DoF, 7 actuators), forward kinematics / TCP pose computation, RG-2 linkage stroke, and smooth trajectory execution to `tray` and `home` poses.
 

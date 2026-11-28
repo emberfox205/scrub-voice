@@ -25,9 +25,10 @@ logger = logging.getLogger("actuators.context")
 
 class RobotState(str, Enum):
     """Operational lifecycle states of the robot actuator subsystem."""
-    IDLE = "IDLE"    # Connected, stationary at home pose, ready for commands
-    BUSY = "BUSY"    # Actively executing a motion (pick_tool, park_arm)
-    FAULT = "FAULT"  # Task failed (vision miss, grip unconfirmed, trajectory error)
+    IDLE = "IDLE"                      # Connected, stationary at home pose, ready for commands
+    BUSY = "BUSY"                      # Actively executing a motion (pick_tool, park_arm)
+    FAULT = "FAULT"                    # Task failed (vision miss, grip unconfirmed, trajectory error)
+    EMERGENCY = "EMERGENCY"            # Emergency halt active; motion frozen, safety interlock engaged
 
 
 class OperationalMode(str, Enum):
@@ -60,6 +61,9 @@ class ActuatorContext:
         self.waypoints_path = Path(waypoints_path or DEFAULT_WAYPOINTS_PATH)
 
         self._lock = threading.RLock()
+        self._motion_lock = threading.RLock()
+        self.abort_event = threading.Event()
+        self._abort_generation: int = 0
         self.state: RobotState = RobotState.IDLE
         self.mode: OperationalMode = OperationalMode.TOOL_HANDLING
         self.current_task: Optional[str] = None
@@ -110,27 +114,69 @@ class ActuatorContext:
             headless=self.headless,
         )
 
+    @property
+    def abort_generation(self) -> int:
+        """Current monotonic abort generation counter."""
+        with self._lock:
+            return self._abort_generation
+
+    def trigger_abort(self) -> int:
+        """Signals cooperative abortion of any in-flight motion and bumps abort generation."""
+        with self._lock:
+            self._abort_generation += 1
+            self.abort_event.set()
+            return self._abort_generation
+
+    def clear_abort(self) -> None:
+        """Clears the cooperative abort flag before starting a normal or recovery motion."""
+        with self._lock:
+            self.abort_event.clear()
+
+    def is_aborted(self, expected_generation: Optional[int] = None) -> bool:
+        """Returns True if an abort has been signaled (or a newer abort superseded expected_generation)."""
+        with self._lock:
+            if expected_generation is not None:
+                return self._abort_generation != expected_generation
+            return self.abort_event.is_set()
+
+    def get_safe_clear_pose(self) -> Dict[str, Any]:
+        """Returns emergency_clear_pose if calibrated, otherwise falls back to home_pose."""
+        pose = self.waypoints.get("emergency_clear_pose")
+        if isinstance(pose, dict) and "joints_rad" in pose:
+            return pose
+        return self.waypoints["home_pose"]
+
     def can_execute(self, intent: str) -> Tuple[bool, Optional[str]]:
         """
         Validates whether current operational mode and state allow executing intent.
         Returns (is_allowed, rejection_reason).
         """
         with self._lock:
-            # 1. Operational Mode Safety Gate
+            # 1. Emergency Preemption: halt_emergency and clear_emergency can always execute
+            if intent in ("halt_emergency", "clear_emergency"):
+                return True, None
+
+            # 2. Emergency Interlock: blocks operational commands; park_arm allowed for explicit recovery
+            if self.state == RobotState.EMERGENCY:
+                if intent == "park_arm":
+                    return True, None
+                return False, "Robot in EMERGENCY state: safety interlock engaged. Execute park_arm to reset."
+
+            # 3. Operational Mode Safety Gate
             if self.mode != OperationalMode.TOOL_HANDLING and intent in ("pick_tool", "park_arm"):
                 return False, f"Robot is in {self.mode.value} mode; cannot execute {intent} without switching modes."
 
-            # 2. Busy Check
+            # 4. Busy Check
             if self.state == RobotState.BUSY:
                 return False, f"Robot is BUSY executing task '{self.current_task}'; ignoring command."
 
-            # 3. Fault Check: only park_arm is permitted for recovery
+            # 5. Fault Check: only park_arm is permitted for recovery
             if self.state == RobotState.FAULT:
                 if intent == "park_arm":
                     return True, None
                 return False, f"Robot in FAULT state: {self.last_error}. Execute park_arm to reset."
 
-            # 4. Idle Check
+            # 6. Idle Check
             if self.state == RobotState.IDLE:
                 return True, None
 
@@ -154,6 +200,9 @@ class ActuatorContext:
             elif new_state == RobotState.FAULT:
                 self.current_task = None
                 self.last_error = error or "Unspecified task failure"
+            elif new_state == RobotState.EMERGENCY:
+                self.current_task = None
+                self.last_error = error or "Emergency stop engaged"
 
             logger.info(
                 "Robot state transition: %s -> %s (task: %s, error: %s)",
@@ -162,13 +211,15 @@ class ActuatorContext:
 
     def switch_mode(self, target_mode: OperationalMode) -> Tuple[bool, str]:
         """
-        Safely switches operational mode if gripper is empty and arm is not busy.
+        Safely switches operational mode if gripper is empty and arm is not busy or in emergency stop.
         """
         with self._lock:
             if self.held_tool is not None:
                 return False, f"Cannot switch mode: surgical tool '{self.held_tool}' held. Park arm first."
             if self.state == RobotState.BUSY:
                 return False, f"Cannot switch mode: robot is BUSY executing '{self.current_task}'."
+            if self.state == RobotState.EMERGENCY:
+                return False, "Cannot switch mode: robot in EMERGENCY state."
 
             old_mode = self.mode
             self.mode = target_mode

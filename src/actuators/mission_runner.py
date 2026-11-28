@@ -60,6 +60,7 @@ DEFAULT_TOOL_GRASP_FORCES: Dict[str, float] = {
     "knife": 12.0,
     "forceps": 15.0,
     "tweezer": 15.0,
+    "tweezers": 15.0,
     "pickup": 15.0,
     "scissors": 20.0,
     "hemostat": 20.0,
@@ -72,6 +73,7 @@ DEFAULT_TOOL_NOMINAL_SHANK_WIDTH_MM: Dict[str, float] = {
     "knife": 5.0,
     "forceps": 8.0,
     "tweezer": 8.0,
+    "tweezers": 8.0,
     "pickup": 8.0,
     "scissors": 14.0,
     "hemostat": 14.0,
@@ -126,7 +128,7 @@ def load_waypoints(waypoints_path: Optional[Path] = None, sim: bool = False) -> 
 def acquire_and_estimate_grasp(
     source: str = "realsense",
     target: str = "scissors",
-    conf: float = 0.15,
+    conf: float = 0.35,
     model: Optional[str] = None,
     sim: bool = False,
     extrinsics_path: Optional[Path] = None,
@@ -161,7 +163,12 @@ def acquire_and_estimate_grasp(
     detections: List[DetectionResult] = []
     try:
         from src.vision.detector import ToolDetector
-        detector = ToolDetector(model_name=model, conf_threshold=conf, allow_fallback=True)
+        detector = ToolDetector(
+            model_name=model,
+            conf_threshold=conf,
+            allow_fallback=True,
+            use_sim_detector=(eff_source.lower() == "sim" and model is None),
+        )
         detections = detector.detect(color_img, target_classes=[target])
     except Exception as e:
         logger.warning("ToolDetector inference error: %s", e)
@@ -263,7 +270,7 @@ def run_mission(
     handover_timeout: float = 60.0,
     sim_auto_pull: bool = False,
     sim_pull_delay: float = 2.0,
-    conf: float = 0.15,
+    conf: float = 0.35,
     model: Optional[str] = None,
     fps: int = 15,
     exposure: int = 66000,
@@ -350,7 +357,7 @@ def main():
         "--sim-pull-delay", type=float, default=2.0,
         help="Seconds before triggering simulated pull (default: 2.0s)",
     )
-    parser.add_argument("--conf", type=float, default=0.15, help="Detection confidence threshold (default: 0.15)")
+    parser.add_argument("--conf", type=float, default=0.35, help="Detection confidence threshold (default: 0.35)")
     parser.add_argument("--model", type=str, default=None, help="Optional model checkpoint path")
     parser.add_argument("--fps", type=int, default=15, help="Camera stream framerate (default: 15)")
     parser.add_argument("--exposure", type=int, default=66000, help="Manual exposure in microseconds (default: 66000)")

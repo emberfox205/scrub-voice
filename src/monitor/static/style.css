@@ -1,232 +1,294 @@
 /*
   Scrub-Voice Intraoperative Surgical Monitor
-  Design Specification: IBM Carbon Design System (g100 Dark Theme)
-  Imaging Layout: OHIF Viewer DICOM Layout Standards
+  Design Specification: IBM Carbon Design System (g100 Dark Theme, Condensed 2x Grid)
+  Imaging Layout: OHIF Viewer DICOM Standards
   100% Offline Air-Gapped — Zero External CDN / Web Font Dependencies
 */
 
 :root {
-  /* IBM Carbon g100 Dark Theme Tokens */
+  /* Carbon g100 Color Tokens */
   --cds-background: #161616;
   --cds-layer-01: #262626;
   --cds-layer-02: #393939;
-  --cds-border-subtle: #393939;
-  --cds-border-strong: #6f6f6f;
+  --cds-border-subtle-00: #393939;
+  --cds-border-subtle-01: #525252;
   --cds-canvas-bg: #000000;
 
-  /* IBM Carbon Typography Tokens */
+  /* Carbon Text Tokens */
   --cds-text-primary: #f4f4f4;
   --cds-text-secondary: #c6c6c6;
-  --cds-text-muted: #8d8d8d;
-  --cds-text-helper: #6f6f6f;
+  --cds-text-helper: #8d8d8d;
+  --cds-text-disabled: #6f6f6f;
 
-  /* Gripper Active Tool Status Text Token (Flat Off-White) */
-  --tool-status-offwhite: #f4f4f4;
+  /* Carbon Support / Status Tokens */
+  --cds-support-success: #42be65;
+  --cds-support-warning: #f1c21b;
+  --cds-support-error: #fa4d56;
+  --cds-support-info: #4589ff;
+  --cds-support-standby: #8d8d8d;
 
-  /* Carbon Status Feedback Tokens (Muted, Non-Glowing) */
-  --status-normal: #42be65;      /* Carbon green-50 */
-  --status-standby: #8d8d8d;     /* Neutral gray */
-  --status-warning: #f1c21b;     /* Carbon yellow-30 */
-  --status-critical: #fa4d56;    /* Carbon red-50 */
+  /* Carbon Spacing Scale */
+  --cds-spacing-01: 0.125rem; /* 2px */
+  --cds-spacing-02: 0.25rem;  /* 4px */
+  --cds-spacing-03: 0.5rem;   /* 8px */
+  --cds-spacing-04: 0.75rem;  /* 12px */
+  --cds-spacing-05: 1rem;     /* 16px */
+  --cds-spacing-06: 1.5rem;   /* 24px */
 
-  /* Strict Sans-Serif Font Stack (Monospace Banned) */
+  /* Carbon Productive Type Tokens */
   --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --cds-label-01-size: 0.75rem;          /* 12px */
+  --cds-label-01-lh: 1rem;               /* 16px */
+  --cds-body-compact-01-size: 0.875rem;  /* 14px */
+  --cds-body-compact-01-lh: 1.125rem;    /* 18px */
+  --cds-heading-compact-01-size: 0.875rem; /* 14px */
+  --cds-heading-compact-01-lh: 1.125rem; /* 18px */
+  --cds-heading-02-size: 1rem;           /* 16px */
+  --cds-heading-02-lh: 1.375rem;         /* 22px */
 }
 
-/* Universal Reset: Eliminate Rounded Corners and Floating Elevations */
 * {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
-  border-radius: 0 !important;
-  box-shadow: none !important;
 }
 
-html, body {
+html {
+  width: 100%;
+  height: 100%;
+  font-size: 16px;
+}
+
+body {
   width: 100%;
   height: 100%;
   background-color: var(--cds-background);
   color: var(--cds-text-primary);
   font-family: var(--font-sans);
-  font-size: 12px;
-  line-height: 1.35;
+  font-size: var(--cds-body-compact-01-size);
+  line-height: var(--cds-body-compact-01-lh);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow: hidden;
   user-select: none;
 }
 
-/* Numeric Alignment Utility (Clean Sans Tabular Numbers, NOT Monospace) */
-.tabular-nums, .data-val, .metric-badge, .j-deg, .hud-corner, .col-time {
+.tabular-nums {
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
 
 /* ==========================================================================
-   1. HEADER BAR (~40px Height)
+   1. CARBON UI SHELL HEADER (48px / 3rem)
    ========================================================================== */
-.header-bar {
-  height: 40px;
-  min-height: 40px;
-  max-height: 40px;
+.cds-header {
+  height: 3rem;
+  min-height: 3rem;
   background-color: var(--cds-background);
-  border-bottom: 1px solid var(--cds-border-subtle);
+  border-bottom: 1px solid var(--cds-border-subtle-00);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 16px;
-  gap: 16px;
-  z-index: 100;
+  padding: 0 var(--cds-spacing-05);
+  gap: var(--cds-spacing-05);
 }
 
-.header-left {
+.cds-header-name {
   display: flex;
-  align-items: center;
+  align-items: baseline;
+  gap: var(--cds-spacing-03);
   white-space: nowrap;
-  flex-shrink: 0;
 }
 
-.system-title {
-  font-family: var(--font-sans);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
+.cds-header-title {
+  font-size: var(--cds-heading-compact-01-size);
+  font-weight: 600;
+  line-height: var(--cds-heading-compact-01-lh);
   color: var(--cds-text-primary);
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
 }
 
-.header-center.voice-status-bar {
-  flex: 1;
-  display: flex;
+/* Carbon Status Indicator (Shape + Text, Zero Bordered Pills) */
+.status-indicator {
+  display: inline-flex;
   align-items: center;
-  gap: 12px;
-  background-color: var(--cds-layer-01);
-  border: 1px solid var(--cds-border-subtle);
-  padding: 0 10px;
-  height: 28px;
-  min-width: 0;
-}
-
-.transcript-display {
-  flex: 1;
-  font-family: var(--font-sans);
-  font-size: 12px;
+  gap: var(--cds-spacing-03);
+  font-size: var(--cds-label-01-size);
+  line-height: var(--cds-label-01-lh);
+  font-weight: 600;
   color: var(--cds-text-secondary);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-style: italic;
 }
 
-.voice-metrics {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.status-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background-color: var(--cds-support-standby);
   flex-shrink: 0;
 }
 
-/* Matching Metric Badges (Confidence and Latency) */
-.metric-badge {
-  font-family: var(--font-sans);
-  font-size: 11px;
-  font-weight: 500;
-  padding: 2px 8px;
-  background-color: var(--cds-layer-01);
-  border: 1px solid var(--cds-border-subtle);
-  color: var(--cds-text-secondary);
-  white-space: nowrap;
+.status-indicator.normal .status-dot {
+  background-color: var(--cds-support-success);
+}
+.status-indicator.normal .status-text {
+  color: var(--cds-text-primary);
+}
+
+.status-indicator.warning .status-dot {
+  background-color: var(--cds-support-warning);
+  border-radius: 0;
+  transform: rotate(45deg);
+}
+.status-indicator.warning .status-text {
+  color: var(--cds-support-warning);
+}
+
+.status-indicator.critical .status-dot {
+  background-color: var(--cds-support-error);
+  border-radius: 0;
+}
+.status-indicator.critical .status-text {
+  color: var(--cds-support-error);
+}
+
+.status-indicator.standby .status-text {
+  color: var(--cds-text-helper);
 }
 
 /* ==========================================================================
-   2. MAIN WORKSPACE LAYOUT (Edge-to-Edge Grid with 1px Hairline Dividers)
+   2. DEDICATED VOICE COMMAND STRIP (~60px, Carbon layer-01, Borderless Inner Content)
    ========================================================================== */
-.main-layout {
-  height: calc(100vh - 40px);
+.voice-command-strip {
+  min-height: 3.75rem;
+  background-color: var(--cds-layer-01);
+  border-bottom: 1px solid var(--cds-border-subtle-00);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--cds-spacing-03) var(--cds-spacing-05);
+  gap: var(--cds-spacing-06);
+}
+
+.voice-command-primary {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  padding: 0;
-  margin: 0;
-  gap: 0;
+  gap: var(--cds-spacing-01);
+}
+
+.voice-kicker {
+  font-size: var(--cds-label-01-size);
+  line-height: var(--cds-label-01-lh);
+  font-weight: 400;
+  color: var(--cds-text-helper);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.voice-transcript {
+  font-size: var(--cds-heading-02-size);
+  line-height: var(--cds-heading-02-lh);
+  font-weight: 600;
+  color: var(--cds-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.voice-command-metrics {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.voice-metric-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cds-spacing-01);
+  padding: 0 var(--cds-spacing-05);
+  border-left: 1px solid var(--cds-border-subtle-01);
+}
+
+.voice-metric-item:last-child {
+  padding-right: 0;
+}
+
+.metric-label {
+  font-size: var(--cds-label-01-size);
+  line-height: var(--cds-label-01-lh);
+  color: var(--cds-text-helper);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.metric-value {
+  font-size: var(--cds-heading-compact-01-size);
+  line-height: var(--cds-heading-compact-01-lh);
+  font-weight: 600;
+  color: var(--cds-text-primary);
+}
+
+/* ==========================================================================
+   3. MAIN WORKSPACE (Condensed 2x Grid: 1px --cds-border-subtle-00 Dividers)
+   ========================================================================== */
+.main-layout {
+  height: calc(100vh - 3rem - 3.75rem);
+  display: flex;
+  flex-direction: column;
   background-color: var(--cds-background);
+  min-height: 0;
 }
 
 .split-workspace {
   flex: 1;
   display: grid;
-  grid-template-columns: 7fr 3fr;
-  gap: 0;
+  grid-template-columns: 3fr 1fr;
   min-height: 0;
 }
 
 @media (max-width: 1200px) {
   .split-workspace {
-    grid-template-columns: 6.5fr 3.5fr;
+    grid-template-columns: 2fr 1fr;
   }
 }
 
-/* Generic Panel Header */
 .panel-header {
-  height: 28px;
+  height: 2rem;
+  min-height: 2rem;
   background-color: var(--cds-layer-01);
-  border-bottom: 1px solid var(--cds-border-subtle);
+  border-bottom: 1px solid var(--cds-border-subtle-00);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 10px;
+  padding: 0 var(--cds-spacing-05);
   flex-shrink: 0;
 }
 
 .panel-title {
-  font-family: var(--font-sans);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: var(--cds-text-secondary);
-  text-transform: uppercase;
-}
-
-/* Status Tags */
-.status-tag {
-  font-family: var(--font-sans);
-  font-size: 9px;
+  font-size: var(--cds-heading-compact-01-size);
+  line-height: var(--cds-heading-compact-01-lh);
   font-weight: 600;
-  padding: 1px 5px;
-  border: 1px solid var(--cds-border-subtle);
+  color: var(--cds-text-primary);
 }
 
-.status-tag.standby {
-  color: var(--status-standby);
-  background-color: transparent;
-}
-
-.status-tag.normal {
-  color: var(--status-normal);
-  border-color: rgba(66, 190, 101, 0.4);
-}
-
-.status-tag.warning {
-  color: var(--status-warning);
-  background-color: rgba(241, 194, 27, 0.12);
-  border-color: rgba(241, 194, 27, 0.4);
-}
-
-.status-tag.critical {
-  color: var(--status-critical);
-  background-color: rgba(250, 77, 86, 0.12);
-  border-color: rgba(250, 77, 86, 0.4);
+.panel-meta {
+  font-size: var(--cds-label-01-size);
+  line-height: var(--cds-label-01-lh);
+  color: var(--cds-text-helper);
 }
 
 /* ==========================================================================
-   3. DIAGNOSTIC IMAGING VIEWPORT (OHIF DICOM Standard, Pure Pitch Black)
+   4. DIAGNOSTIC IMAGING VIEWPORT (OHIF Pitch Black)
    ========================================================================== */
 .viewport-panel {
   background-color: var(--cds-canvas-bg);
-  border-right: 1px solid var(--cds-border-subtle);
-  border-bottom: 1px solid var(--cds-border-subtle);
+  border-right: 1px solid var(--cds-border-subtle-00);
+  border-bottom: 1px solid var(--cds-border-subtle-00);
   display: flex;
   flex-direction: column;
   min-height: 0;
-  position: relative;
   overflow: hidden;
 }
 
@@ -234,252 +296,193 @@ html, body {
   flex: 1;
   position: relative;
   background-color: var(--cds-canvas-bg);
-  overflow: hidden;
   min-height: 0;
 }
 
 #dicomCanvas {
   position: absolute;
-  top: 0;
-  left: 0;
+  inset: 0;
   width: 100%;
   height: 100%;
   display: block;
-  background-color: #000000;
+  background-color: var(--cds-canvas-bg);
 }
 
-/* OHIF Essential Corner HUD Overlays (Sans-serif, Muted, No Card Boxes) */
 .hud-corner {
   position: absolute;
-  padding: 4px 8px;
-  font-family: var(--font-sans);
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--cds-text-muted);
-  line-height: 1.4;
+  padding: var(--cds-spacing-02) var(--cds-spacing-03);
+  font-size: var(--cds-label-01-size);
+  line-height: var(--cds-label-01-lh);
+  color: var(--cds-text-helper);
   pointer-events: none;
   z-index: 10;
 }
 
-.hud-corner span, .hud-corner strong {
+.hud-corner span {
   color: var(--cds-text-primary);
   font-weight: 600;
 }
 
 .hud-corner.top-left {
-  top: 8px;
-  left: 8px;
+  top: var(--cds-spacing-03);
+  left: var(--cds-spacing-03);
 }
 
 .hud-corner.top-right {
-  top: 8px;
-  right: 8px;
+  top: var(--cds-spacing-03);
+  right: var(--cds-spacing-03);
   text-align: right;
 }
 
 .hud-corner.bottom-left {
-  bottom: 8px;
-  left: 8px;
+  bottom: var(--cds-spacing-03);
+  left: var(--cds-spacing-03);
 }
 
 .hud-corner.bottom-right {
-  bottom: 8px;
-  right: 8px;
+  bottom: var(--cds-spacing-03);
+  right: var(--cds-spacing-03);
   text-align: right;
 }
 
 /* ==========================================================================
-   4. SIDEBAR COLUMN: CAMERA VIEWPORT & SUBSYSTEM TELEMETRY
+   5. SIDEBAR: SURGICAL CAMERA + COMPACT TELEMETRY FILLER
    ========================================================================== */
 .sidebar-column {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-bottom: 1px solid var(--cds-border-subtle);
+  border-bottom: 1px solid var(--cds-border-subtle-00);
   background-color: var(--cds-background);
 }
 
-/* Surgical Cavity Camera: Minimal Empty Viewport */
 .camera-panel {
+  flex: 1;
+  min-height: 10rem;
   background-color: var(--cds-canvas-bg);
-  border-bottom: 1px solid var(--cds-border-subtle);
+  border-bottom: 1px solid var(--cds-border-subtle-00);
   display: flex;
   flex-direction: column;
-  flex-shrink: 0;
-  height: 150px;
 }
 
 .camera-canvas-container {
+  flex: 1;
   width: 100%;
-  height: 100%;
   background-color: var(--cds-canvas-bg);
-  position: relative;
-  overflow: hidden;
-}
-
-.camera-feed-placeholder {
-  width: 100%;
-  height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 .cam-center-text {
-  font-family: var(--font-sans);
-  font-size: 11px;
+  font-size: var(--cds-label-01-size);
+  line-height: var(--cds-label-01-lh);
   font-weight: 600;
-  color: var(--cds-text-muted);
+  color: var(--cds-text-helper);
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
 
-/* Subsystem Telemetry Panel */
+/* Reduced Telemetry Filler Panel */
 .telemetry-panel {
-  flex: 1;
+  flex: 0 0 auto;
   background-color: var(--cds-background);
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
 }
 
 .telemetry-body {
-  flex: 1;
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
 }
 
-.subsystem-section {
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--cds-border-subtle);
+.telemetry-group {
+  padding: var(--cds-spacing-03) var(--cds-spacing-05);
+  border-bottom: 1px solid var(--cds-border-subtle-00);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cds-spacing-02);
 }
 
-.subsystem-section:last-child {
+.telemetry-group:last-child {
   border-bottom: none;
 }
 
-.section-title-row {
+.group-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 6px;
+  gap: var(--cds-spacing-03);
 }
 
-.section-label {
-  font-family: var(--font-sans);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.03em;
+.group-title {
+  font-size: var(--cds-label-01-size);
+  line-height: var(--cds-label-01-lh);
+  font-weight: 600;
   color: var(--cds-text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
 }
 
-.data-table {
+.kv-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--cds-spacing-02);
 }
 
-.data-row {
+.kv-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-family: var(--font-sans);
-  font-size: 10px;
-  line-height: 1.3;
+  gap: var(--cds-spacing-03);
+  font-size: var(--cds-label-01-size);
+  line-height: var(--cds-label-01-lh);
 }
 
-.data-row .label {
-  color: var(--cds-text-muted);
-  font-weight: 600;
+.kv-key {
+  color: var(--cds-text-helper);
+  flex-shrink: 0;
 }
 
-.data-val {
+.kv-val {
   color: var(--cds-text-primary);
-  font-family: var(--font-sans);
-  font-size: 10px;
-}
-
-/* RG-2 Active Tool: Strict Flat Off-White (No Cyan, Blue, or Orange) */
-.tool-active {
-  color: var(--tool-status-offwhite) !important;
-  font-weight: 600;
-}
-
-/* Joint Angles Grid (J1 - J6) */
-.joints-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--cds-border-subtle);
-}
-
-.joint-cell {
-  background-color: var(--cds-layer-01);
-  border: 1px solid var(--cds-border-subtle);
-  padding: 4px 6px;
-}
-
-.joint-info {
-  display: flex;
-  justify-content: space-between;
-  font-family: var(--font-sans);
-  font-size: 9px;
-  margin-bottom: 3px;
-}
-
-.j-id {
-  color: var(--cds-text-muted);
-  font-weight: 700;
-}
-
-.j-deg {
-  color: var(--cds-text-secondary);
-  font-family: var(--font-sans);
-}
-
-.mini-bar {
-  height: 3px;
-  background-color: var(--cds-background);
+  text-align: right;
+  white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.bar-fill {
-  height: 100%;
-  background-color: var(--cds-text-muted);
+.tool-active {
+  font-weight: 600;
+  color: var(--cds-text-primary);
 }
 
-/* Flat Threshold Meters */
 .meter-val-wrap {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--cds-spacing-03);
 }
 
 .threshold-meter {
-  width: 70px;
-  height: 4px;
+  width: 3.5rem;
+  height: var(--cds-spacing-02);
   background-color: var(--cds-layer-01);
-  border: 1px solid var(--cds-border-subtle);
   overflow: hidden;
 }
 
 .meter-fill {
+  width: 0%;
   height: 100%;
-  background-color: var(--cds-text-muted);
+  background-color: var(--cds-text-helper);
   transition: width 0.15s ease-out;
 }
 
 /* ==========================================================================
-   5. BOTTOM SECTION: EMR VOICE AUDIT LOG TERMINAL (Fixed ~130px)
+   6. BOTTOM SECTION: EMR VOICE AUDIT LOG (Carbon DataTable sm: 32px rows)
    ========================================================================== */
 .audit-panel {
-  height: 130px;
-  min-height: 130px;
-  max-height: 130px;
+  height: 13.5rem; /* ~216px: Header (32px) + Column Header (32px) + ~4-5 rows (32px each) */
+  min-height: 12rem;
   background-color: var(--cds-background);
   display: flex;
   flex-direction: column;
@@ -495,95 +498,67 @@ html, body {
 .audit-table {
   width: 100%;
   border-collapse: collapse;
-  font-family: var(--font-sans);
-  font-size: 11px;
+  font-size: var(--cds-body-compact-01-size);
+  line-height: var(--cds-body-compact-01-lh);
 }
 
 .audit-table thead {
   position: sticky;
   top: 0;
-  background-color: var(--cds-layer-01);
+  background-color: var(--cds-layer-02);
   z-index: 5;
 }
 
+/* Carbon DataTable Spec: thead and tbody rows share identical height (sm = 32px / 2rem) */
 .audit-table th {
+  height: 2rem;
   text-align: left;
-  padding: 4px 8px;
-  font-family: var(--font-sans);
-  font-size: 10px;
+  padding: 0 var(--cds-spacing-05);
+  font-size: var(--cds-heading-compact-01-size);
+  line-height: var(--cds-heading-compact-01-lh);
   font-weight: 600;
-  letter-spacing: 0.03em;
-  color: var(--cds-text-muted);
-  border-bottom: 1px solid var(--cds-border-subtle);
+  color: var(--cds-text-primary);
+  border-bottom: 1px solid var(--cds-border-subtle-01);
 }
 
 .audit-table td {
-  padding: 4px 8px;
-  height: 24px;
-  border-bottom: 1px solid var(--cds-border-subtle);
+  height: 2rem;
+  padding: 0 var(--cds-spacing-05);
+  font-size: var(--cds-body-compact-01-size);
+  line-height: var(--cds-body-compact-01-lh);
   color: var(--cds-text-secondary);
-  font-family: var(--font-sans);
+  border-bottom: 1px solid var(--cds-border-subtle-00);
 }
 
-.audit-table tbody tr:nth-child(even) {
-  background-color: #1a1a1a;
-}
-
-.audit-table tbody tr:nth-child(odd) {
+.audit-table tbody tr {
   background-color: var(--cds-background);
 }
 
+.audit-table tbody tr:hover {
+  background-color: var(--cds-layer-01);
+}
+
 .col-time {
-  width: 110px;
-  color: var(--cds-text-muted);
+  width: 8.5rem;
+  color: var(--cds-text-helper);
 }
 
 .col-trigger {
   color: var(--cds-text-primary);
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .col-intent {
-  width: 180px;
-  font-family: var(--font-sans);
+  width: 12rem;
   color: var(--cds-text-secondary);
 }
 
 .col-status {
-  width: 90px;
-}
-
-.table-status-tag {
-  font-family: var(--font-sans);
-  font-size: 9px;
-  font-weight: 600;
-  padding: 1px 5px;
-  border: 1px solid var(--cds-border-subtle);
-}
-
-.table-status-tag.status-normal {
-  color: var(--status-normal);
-  border-color: rgba(66, 190, 101, 0.4);
-}
-
-.table-status-tag.status-warning {
-  color: var(--status-warning);
-  border-color: rgba(241, 194, 27, 0.4);
-}
-
-.table-status-tag.status-critical {
-  color: var(--status-critical);
-  border-color: rgba(250, 77, 86, 0.4);
-}
-
-.table-status-tag.status-standby {
-  color: var(--status-standby);
-  border-color: var(--cds-border-subtle);
+  width: 8rem;
 }
 
 .empty-log-msg {
   text-align: center;
-  color: var(--cds-text-muted);
-  padding: 24px;
-  font-style: italic;
+  color: var(--cds-text-helper);
+  padding: var(--cds-spacing-06);
 }

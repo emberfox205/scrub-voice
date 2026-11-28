@@ -5,7 +5,7 @@ Scrub-Voice NLU Service Daemon.
 Listens for transcribed speech text from the ASR subsystem via ZeroMQ (PULL),
 executes the VoiceToIntentPipeline (lexical normalization, SetFit classification,
 slot extraction, and 10-key schema validation), and routes validated command
-envelopes to the central Orchestrator (dual PUSH: normal vs. priority).
+envelopes to the central Orchestrator via ZeroMQ (PUSH).
 
 Conforms strictly to:
   - schemas/command_schema.json (Draft 2020-12)
@@ -46,13 +46,6 @@ DEFAULT_NLU_ADDR = os.getenv(
     "SCRUB_NLU_ADDR",
     "tcp://127.0.0.1:5556" if IS_WINDOWS else "ipc:///tmp/scrub_nlu.ipc",
 )
-DEFAULT_PRIO_ADDR = os.getenv(
-    "SCRUB_NLU_PRIORITY_ADDR",
-    os.getenv(
-        "SCRUB_PRIO_ADDR",
-        "tcp://127.0.0.1:5557" if IS_WINDOWS else "ipc:///tmp/scrub_nlu_priority.ipc",
-    ),
-)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -76,13 +69,11 @@ class NLUService:
         self,
         asr_addr: str = DEFAULT_ASR_ADDR,
         nlu_addr: str = DEFAULT_NLU_ADDR,
-        priority_addr: str = DEFAULT_PRIO_ADDR,
         model_dir: Optional[str] = None,
         num_threads: int = 1,
     ) -> None:
         self.asr_addr = asr_addr
         self.nlu_addr = nlu_addr
-        self.priority_addr = priority_addr
         self.model_dir = model_dir
         self.num_threads = num_threads
 
@@ -101,11 +92,10 @@ class NLUService:
         self.context = zmq.Context()
         self.pull_sock: Optional[zmq.Socket] = None
         self.push_sock: Optional[zmq.Socket] = None
-        self.priority_push_sock: Optional[zmq.Socket] = None
         self._running = False
 
     def setup_sockets(self) -> None:
-        """Binds incoming ASR PULL socket and connects outgoing Orchestrator PUSH sockets."""
+        """Binds incoming ASR PULL socket and connects outgoing Orchestrator PUSH socket."""
         clean_ipc_socket(self.asr_addr)
 
         # 1. Ingest from ASR (bind PULL)
@@ -113,15 +103,10 @@ class NLUService:
         self.pull_sock.bind(self.asr_addr)
         logger.info("ASR Ingest Socket bound to %s (PULL)", self.asr_addr)
 
-        # 2. Outgoing Normal commands to Dispatcher (connect PUSH)
+        # 2. Outgoing commands to Dispatcher (connect PUSH)
         self.push_sock = self.context.socket(zmq.PUSH)
         self.push_sock.connect(self.nlu_addr)
-        logger.info("Normal Command Socket connected to %s (PUSH)", self.nlu_addr)
-
-        # 3. Outgoing Priority commands to Dispatcher (connect PUSH)
-        self.priority_push_sock = self.context.socket(zmq.PUSH)
-        self.priority_push_sock.connect(self.priority_addr)
-        logger.info("Priority Command Socket connected to %s (PUSH)", self.priority_addr)
+        logger.info("Command Socket connected to %s (PUSH)", self.nlu_addr)
 
     def extract_transcript(self, raw_msg: bytes) -> str:
         """Parses incoming message bytes into a text utterance."""
@@ -141,7 +126,7 @@ class NLUService:
             return raw_msg.decode("utf-8", errors="replace").strip()
 
     def process_and_route(self, raw_transcript: str) -> Optional[Dict[str, Any]]:
-        """Processes utterance through pipeline and pushes envelope to appropriate channel."""
+        """Processes utterance through pipeline and pushes envelope to Orchestrator."""
         if not raw_transcript:
             return None
 
@@ -149,19 +134,15 @@ class NLUService:
         envelope = self.pipeline.process(raw_transcript)
         pipeline_ms = (time.perf_counter() - t0) * 1000.0
 
-        is_priority = envelope.get("priority") == "HIGH"
-        dest_sock = self.priority_push_sock if is_priority else self.push_sock
-        dest_name = "PRIORITY" if is_priority else "NORMAL"
-
         payload_bytes = orjson.dumps(envelope)
-        if dest_sock:
-            dest_sock.send(payload_bytes)
+        if self.push_sock:
+            self.push_sock.send(payload_bytes)
 
         slots = envelope.get("slots", {})
         slots_str = f" | slots={slots}" if slots else ""
         logger.info(
-            "Routed [%s] -> %s (%s | %s) status=%s conf=%.2f in %.2fms%s",
-            dest_name,
+            "Routed [prio=%s] -> %s (%s | %s) status=%s conf=%.2f in %.2fms%s",
+            envelope.get("priority", "NORMAL"),
             envelope.get("command_id"),
             envelope.get("category"),
             envelope.get("intent"),
@@ -209,7 +190,7 @@ class NLUService:
         """Gracefully closes all sockets and context."""
         self._running = False
         time.sleep(0.05)
-        for s in (self.pull_sock, self.push_sock, self.priority_push_sock):
+        for s in (self.pull_sock, self.push_sock):
             if s is not None and not s.closed:
                 try:
                     s.close(linger=0)
@@ -227,8 +208,7 @@ class NLUService:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Scrub-Voice NLU ZeroMQ Service Daemon")
     parser.add_argument("--asr-addr", default=DEFAULT_ASR_ADDR, help="ASR PULL socket address")
-    parser.add_argument("--nlu-addr", default=DEFAULT_NLU_ADDR, help="Orchestrator normal PUSH address")
-    parser.add_argument("--priority-addr", default=DEFAULT_PRIO_ADDR, help="Orchestrator priority PUSH address")
+    parser.add_argument("--nlu-addr", default=DEFAULT_NLU_ADDR, help="Orchestrator PUSH address")
     parser.add_argument("--model-dir", default=None, help="Path to SetFit model directory")
     parser.add_argument("--threads", type=int, default=1, help="PyTorch CPU worker threads (default: 1)")
     parser.add_argument("--test-utterance", type=str, default=None, help="Process single utterance and exit")
@@ -249,7 +229,6 @@ def main() -> None:
         service = NLUService(
             asr_addr=args.asr_addr,
             nlu_addr=args.nlu_addr,
-            priority_addr=args.priority_addr,
             model_dir=args.model_dir,
             num_threads=args.threads,
         )

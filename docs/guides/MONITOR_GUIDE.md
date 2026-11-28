@@ -4,6 +4,16 @@ This document describes the architecture, ZeroMQ integration, WebSocket streamin
 
 ---
 
+## Quick CLI Reference
+
+| Task | Command |
+| :--- | :--- |
+| **Start Central Orchestrator** | `python -m src.orchestrator.dispatcher` |
+| **Start Monitor Web Gateway** | `python -m src.monitor.server --host 0.0.0.0 --port 8000` |
+| **Run Monitor & IPC Tests** | `pytest test/test_monitor_handlers.py test/test_monitor_pipeline.py test/test_orchestrator.py` |
+
+---
+
 ## 1. Subsystem Architecture
 
 The intraoperative monitor is an offline, edge-capable visualization and audit dashboard for surgical suites (e.g. Raspberry Pi 4 and clinical workstations). It operates in real time without external internet access or CDN dependencies, adhering to the **IBM Carbon Design System (g100 Dark Theme)** and **OHIF DICOM standards**.
@@ -39,15 +49,15 @@ All implementation resides within `src/monitor/` in compliance with repository g
 src/monitor/
 ├── __init__.py
 ├── bridge.py                 # ZeroMQ SUB listener + REQ snapshot synchronizer
-├── handlers/                 # Modular intent handlers
-│   ├── __init__.py           # Exports handler registry and imports handlers
+├── handlers/                 # Modular intent pre-processors
+│   ├── __init__.py           # Exports HANDLERS and handle_command
 │   ├── emergency_handlers.py # halt_emergency, clear_emergency
 │   ├── event_handlers.py     # log_event (EMR milestone auditing)
-│   ├── registry.py           # @register_intent decorator and handle_command
+│   ├── registry.py           # Explicit HANDLERS map and handle_command
 │   ├── scan_handlers.py      # open_scan, close_scan, zoom_display, navigate_slice
 │   └── tool_handlers.py      # pick_tool, park_arm
 ├── server.py                 # FastAPI HTTP + WebSocket application gateway
-├── state.py                  # MonitorState and RobotTelemetry dataclasses
+├── state.py                  # MonitorState (encapsulated invariants) and RobotTelemetry
 └── static/                   # 100% offline static assets (zero CDNs)
     ├── app.js                # WebSocket client & OHIF scan viewport renderer
     ├── index.html            # Carbon g100 flush grid layout
@@ -72,9 +82,9 @@ When the orchestrator publishes validated commands over the bus, `handle_command
 | **`navigate_slice`**| `MONITOR_DISPLAY` | `slice_index` or `direction` | `step_count` ($\ge 1$) | Updates `current_slice` (relative or direct); clamped to $\ge 1$. |
 | **`log_event`** | `MONITOR_DISPLAY` | `event_name` (string) | `comment` (string) | Appends milestone to `recent_milestones` (FIFO max 50). |
 | **`pick_tool`** | `TOOL_HANDLING` | `tool_identifier` (`scalpel`, etc.) | *(none)* | Sets `held_tool`, `telemetry.gripper_status`, and `telemetry.status`. |
-| **`park_arm`** | `TOOL_HANDLING` | *(none)* | *(none)* | Clears `held_tool` to `None`; sets gripper to standby. |
+| **`park_arm`** | `TOOL_HANDLING` | *(none)* | *(none)* | Clears `held_tool` to `None` and `emergency_active=False`; returns robot to `IDLE`. |
 | **`halt_emergency`**| `EMERGENCY` | *(none)* | *(none)* | Sets `emergency_active=True`, brakes locked status. |
-| **`clear_emergency`**| `EMERGENCY` | *(none)* | *(none)* | Sets `emergency_active=False`, initiates $+Z$ cavity ascent. |
+| **`clear_emergency`**| `EMERGENCY` | *(none)* | *(none)* | Keeps `emergency_active=True`, evacuates arm to safe pose (`emergency_clear_pose` or `home_pose` fallback). |
 
 ---
 

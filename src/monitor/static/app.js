@@ -34,8 +34,9 @@
   const auditRecords = [];
   const MAX_AUDIT_RECORDS = 50;
 
-  // DOM Elements - Voice Status Bar
+  // DOM Elements - Voice Command Strip
   const transcriptText = document.getElementById('transcriptText');
+  const voiceIntent = document.getElementById('voiceIntent');
   const confidencePill = document.getElementById('confidencePill');
   const latencyPill = document.getElementById('latencyPill');
 
@@ -45,13 +46,13 @@
   const hudScanType = document.getElementById('hudScanType');
   const hudSliceRow = document.getElementById('hudSliceRow');
   const statSlice = document.getElementById('statSlice');
-  const statTotalSlices = document.getElementById('statTotalSlices');
   const statZoom = document.getElementById('statZoom');
 
   // DOM Elements - Audit Log
   const auditLogTableBody = document.getElementById('auditLogTableBody');
+  const auditCountLabel = document.getElementById('auditCountLabel');
 
-  // DOM Elements - Subsystem Telemetry
+  // DOM Elements - Subsystem Telemetry (Filler)
   const telemRobotStatus = document.getElementById('telemRobotStatus');
   const telemPose = document.getElementById('telemPose');
   const telemOrientation = document.getElementById('telemOrientation');
@@ -72,6 +73,18 @@
     renderViewport();
   }
   window.addEventListener('resize', resizeCanvas);
+
+  // Helper to update Carbon status indicators (shape dot + text)
+  function setStatusIndicator(el, variant, label) {
+    if (!el) return;
+    el.className = `status-indicator ${variant}`;
+    const textEl = el.querySelector('.status-text');
+    if (textEl) {
+      textEl.textContent = label;
+    } else {
+      el.textContent = label;
+    }
+  }
 
   // WebSocket Connection with Resilient Auto-Reconnect
   let ws = null;
@@ -121,25 +134,27 @@
     };
   }
 
-  // Update Voice Command Status Bar
+  // Update Dedicated Voice Command Strip
   function updateSpeechTicker(cmd) {
     if (!cmd) return;
 
     if (transcriptText) {
-      transcriptText.textContent = `"${cmd.raw_transcript || '---'}"`;
+      transcriptText.textContent = cmd.raw_transcript ? `"${cmd.raw_transcript}"` : '---';
     }
 
-    // Confidence Metric Badge (Color matched with Latency metric)
+    if (voiceIntent) {
+      voiceIntent.textContent = cmd.intent || '--';
+    }
+
     const conf = typeof cmd.confidence === 'number' ? cmd.confidence : 1.0;
     const confPct = Math.round(conf * 100);
     if (confidencePill) {
-      confidencePill.textContent = `Confidence: ${confPct}%`;
+      confidencePill.textContent = `${confPct}%`;
     }
 
-    // Processing Latency Metric
     const latency = cmd.latency_ms || 0.0;
     if (latencyPill) {
-      latencyPill.textContent = `Latency: ${latency.toFixed(1)} ms`;
+      latencyPill.textContent = `${latency.toFixed(1)} ms`;
     }
   }
 
@@ -193,17 +208,23 @@
     }
   }
 
-  // Render EMR Voice Audit Log Terminal Table (4 Columns Whitelist)
+  // Render EMR Voice Audit Log (Carbon DataTable sm)
   function updateAuditLog() {
     if (!auditLogTableBody) return;
 
     if (auditRecords.length === 0) {
       const milestones = monitorState.recent_milestones || [];
       if (milestones.length === 0) {
+        if (auditCountLabel) auditCountLabel.textContent = '0 events';
         auditLogTableBody.innerHTML = '<tr><td colspan="4" class="empty-log-msg">No intraoperative voice events recorded yet.</td></tr>';
         return;
       }
       syncMilestonesToAuditLog(milestones);
+    }
+
+    if (auditCountLabel) {
+      const n = auditRecords.length;
+      auditCountLabel.textContent = `${n} ${n === 1 ? 'event' : 'events'}`;
     }
 
     let rowsHtml = '';
@@ -212,21 +233,26 @@
       const d = new Date(item.timestamp * 1000);
       const timeStr = d.toTimeString().split(' ')[0] + '.' + String(Math.floor((item.timestamp % 1) * 1000)).padStart(3, '0').slice(0, 2);
 
-      let statusTagClass = 'status-standby';
+      let indicatorVariant = 'standby';
       if (item.status === 'EXECUTE' || item.status === 'LOGGED') {
-        statusTagClass = 'status-normal';
+        indicatorVariant = 'normal';
       } else if (item.status === 'AMBIGUOUS' || item.status === 'CLEARING' || item.status === 'EVACUATING') {
-        statusTagClass = 'status-warning';
+        indicatorVariant = 'warning';
       } else if (item.status === 'HALT' || item.status === 'EMERGENCY' || item.status === 'CRITICAL') {
-        statusTagClass = 'status-critical';
+        indicatorVariant = 'critical';
       }
 
       rowsHtml += `
         <tr>
-          <td class="col-time">${escapeHtml(timeStr)}</td>
+          <td class="col-time tabular-nums">${escapeHtml(timeStr)}</td>
           <td class="col-trigger">${escapeHtml(item.voice_trigger)}</td>
           <td class="col-intent">${escapeHtml(item.intent)}</td>
-          <td class="col-status"><span class="table-status-tag ${statusTagClass}">${escapeHtml(item.status)}</span></td>
+          <td class="col-status">
+            <span class="status-indicator ${indicatorVariant}">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span class="status-text">${escapeHtml(item.status)}</span>
+            </span>
+          </td>
         </tr>
       `;
     }
@@ -234,21 +260,20 @@
     auditLogTableBody.innerHTML = rowsHtml;
   }
 
-  // Update Subsystems Telemetry Grid
+  // Update Subsystems Telemetry Filler
   function updateTelemetry() {
     const telem = monitorState.telemetry || {};
 
     if (telemRobotStatus) {
       const st = (telem.status || 'STANDBY / OFFLINE').toUpperCase();
-      telemRobotStatus.textContent = st;
       if (st.includes('EMERGENCY') || st.includes('HALT') || st.includes('LOCKED')) {
-        telemRobotStatus.className = 'status-tag critical';
+        setStatusIndicator(telemRobotStatus, 'critical', st);
       } else if (st.includes('EVACUATING') || st.includes('CLEARING')) {
-        telemRobotStatus.className = 'status-tag warning';
+        setStatusIndicator(telemRobotStatus, 'warning', st);
       } else if (st.includes('ONLINE') || st.includes('OPERATIONAL')) {
-        telemRobotStatus.className = 'status-tag normal';
+        setStatusIndicator(telemRobotStatus, 'normal', st);
       } else {
-        telemRobotStatus.className = 'status-tag standby';
+        setStatusIndicator(telemRobotStatus, 'standby', st);
       }
     }
 
@@ -271,7 +296,7 @@
     }
 
     if (telemGripperStatus) {
-      telemGripperStatus.textContent = telem.gripper_status || 'STANDBY / OFFLINE';
+      setStatusIndicator(telemGripperStatus, 'standby', telem.gripper_status || 'STANDBY / OFFLINE');
     }
 
     const forceN = telem.gripper_force_n || 0.0;
@@ -299,7 +324,6 @@
     const w = canvas.width;
     const h = canvas.height;
 
-    // Pure pitch black viewport background
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, w, h);
 
@@ -308,7 +332,6 @@
     const totalSlices = monitorState.total_slices || (activeScan === 'xray' ? 1 : 16);
     const zoom = monitorState.zoom_factor || 1.0;
 
-    // Update HUD text displays adhering to Carbon g100 style
     if (hudScanType) hudScanType.textContent = activeScan ? activeScan.toUpperCase() : 'STANDBY';
     if (hudSliceRow) {
       if (!activeScan) {
@@ -329,19 +352,14 @@
     }
 
     ctx.save();
-    // Center-point scaling based on zoom_factor
     ctx.translate(w / 2, h / 2);
     ctx.scale(zoom, zoom);
     ctx.translate(-w / 2, -h / 2);
 
-    if (activeScan) {
-      renderScanImage(w, h, activeScan, slice);
-    }
-
+    renderScanImage(w, h, activeScan, slice);
     ctx.restore();
 
-    // Render Overlay Crosshairs and Orientation Markings in screen space
-    drawHUDOverlays(w, h, activeScan, slice);
+    drawHUDOverlays(w, h);
   }
 
   // Multi-Slice Cache for Clinical Modalities (100% Offline Static Assets)
@@ -377,7 +395,6 @@
     return sliceCache[scanType][safeSlice];
   }
 
-  // Preload all 16 slices for CT and MRI upon initialization for instant scrubbing
   function preloadSlices() {
     getSliceImage('xray', 1);
     for (let i = 1; i <= 16; i++) {
@@ -387,7 +404,6 @@
   }
   preloadSlices();
 
-  // Render Real Open Source Clinical Scan Image (Aspect-Ratio Fitted)
   function renderScanImage(w, h, scanType, slice) {
     const img = getSliceImage(scanType, slice);
     if (!img || !img.complete || img.naturalWidth === 0) {
@@ -402,8 +418,6 @@
 
     const imgW = img.naturalWidth;
     const imgH = img.naturalHeight;
-
-    // Maintain aspect ratio, fit cleanly within 88% of viewport
     const maxW = w * 0.88;
     const maxH = h * 0.88;
     const scale = Math.min(maxW / imgW, maxH / imgH);
@@ -416,7 +430,6 @@
     ctx.drawImage(img, drawX, drawY, drawW, drawH);
   }
 
-  // Clean Standby Screen (Strictly Sans-Serif, Zero Monospace)
   function drawStandbyScreen(w, h) {
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, w, h);
@@ -425,17 +438,15 @@
     ctx.textBaseline = 'middle';
 
     ctx.fillStyle = '#8d8d8d';
-    ctx.font = '600 13px "IBM Plex Sans", system-ui, -apple-system, sans-serif';
-    ctx.fillText('NO ACTIVE SCAN MODALITY', w / 2, h / 2 - 10);
+    ctx.font = '600 14px "IBM Plex Sans", system-ui, -apple-system, sans-serif';
+    ctx.fillText('NO ACTIVE SCAN MODALITY', w / 2, h / 2 - 12);
 
     ctx.fillStyle = '#6f6f6f';
-    ctx.font = '11px "IBM Plex Sans", system-ui, -apple-system, sans-serif';
+    ctx.font = '12px "IBM Plex Sans", system-ui, -apple-system, sans-serif';
     ctx.fillText('Awaiting DICOM modality ("Open CT scan", "Open MRI", "Open X-ray")', w / 2, h / 2 + 12);
   }
 
-  // Draw HUD Overlays: Clean Muted Gray Crosshairs & Sans-Serif Orientation
-  function drawHUDOverlays(w, h, activeScan, slice) {
-    // Center reticle
+  function drawHUDOverlays(w, h) {
     ctx.strokeStyle = 'rgba(142, 150, 160, 0.35)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -445,9 +456,8 @@
     ctx.lineTo(w / 2, h / 2 + 12);
     ctx.stroke();
 
-    // Patient orientation labels (A, P, R, L) — strictly sans-serif
     ctx.fillStyle = '#c6c6c6';
-    ctx.font = '600 11px "IBM Plex Sans", system-ui, -apple-system, sans-serif';
+    ctx.font = '600 12px "IBM Plex Sans", system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('A', w / 2, 22);
     ctx.fillText('P', w / 2, h - 14);
@@ -456,10 +466,9 @@
     ctx.textAlign = 'right';
     ctx.fillText('L', w - 14, h / 2);
 
-    // Scale bar in bottom right
     const barLen = 50;
     const barX = w - barLen - 16;
-    const barY = h - 22;
+    const barY = h - 24;
     ctx.strokeStyle = '#6f6f6f';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -472,12 +481,11 @@
     ctx.stroke();
 
     ctx.fillStyle = '#8d8d8d';
-    ctx.font = '10px "IBM Plex Sans", system-ui, -apple-system, sans-serif';
+    ctx.font = '12px "IBM Plex Sans", system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('5 cm', barX + barLen / 2, barY - 5);
+    ctx.fillText('5 cm', barX + barLen / 2, barY - 6);
   }
 
-  // Master UI Update
   function updateUI(isInitial) {
     if (isInitial && monitorState.last_command) {
       updateSpeechTicker(monitorState.last_command);
@@ -487,7 +495,6 @@
     renderViewport();
   }
 
-  // Start initialization on DOM Ready
   window.addEventListener('DOMContentLoaded', function () {
     resizeCanvas();
     connectWebSocket();

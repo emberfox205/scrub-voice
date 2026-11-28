@@ -16,4 +16,14 @@ __all__ = [
     "DetectionResult",
     "GraspEstimator",
     "GraspEstimate",
+    "scan_object",
+    "depth_to_pointcloud",
+    "save_pointcloud_ply",
 ]
+
+def __getattr__(name: str):
+    if name in ("scan_object", "depth_to_pointcloud", "save_pointcloud_ply"):
+        from src.vision import scan_3d
+        return getattr(scan_3d, name)
+    raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
+

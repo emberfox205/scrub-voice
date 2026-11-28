@@ -17,8 +17,8 @@ from typing import Dict, Any, Optional, Tuple, List
 DEFAULT_TOOLS = {
     "scalpel": ["scalpel", "knife", "ten blade", "blade", "10 blade"],
     "scissors": ["scissors", "iris", "metz", "metzenbaum", "surgical scissors", "iris scissors"],
-    "hemostat": ["hemostat", "clamp", "snap", "artery clamp"],
-    "forceps": ["forceps", "tweezers", "pickups", "pickup", "tissue forceps"]
+    "forceps": ["forceps", "hemostat", "clamp", "snap", "artery clamp", "artery forceps", "tissue forceps", "pickups", "pickup"],
+    "tweezers": ["tweezers", "tweezer"]
 }
 
 DEFAULT_SCAN_TYPES = {
@@ -381,7 +381,7 @@ class SlotExtractor:
                 if has_verb:
                     return "pick_tool", "TOOL_HANDLING", "NORMAL", {}, "AMBIGUOUS"
                 return "unknown", "UNKNOWN", "LOW", {}, "OUT-OF-DOMAIN"
-            if tool not in ["scalpel", "scissors", "hemostat", "forceps"]:
+            if tool not in ["scalpel", "scissors", "forceps", "tweezers"]:
                 return "pick_tool", "TOOL_HANDLING", "NORMAL", {}, "AMBIGUOUS"
             return "pick_tool", "TOOL_HANDLING", "NORMAL", {"tool_identifier": tool}, "EXECUTE"
 
@@ -522,7 +522,9 @@ def run_tests():
     cases = [
         ("pick_tool", "hand me the scalpel", {"tool_identifier": "scalpel"}),
         ("pick_tool", "pass the iris scissors", {"tool_identifier": "scissors"}),
-        ("pick_tool", "give me the clamp", {"tool_identifier": "hemostat"}),
+        ("pick_tool", "give me the clamp", {"tool_identifier": "forceps"}),
+        ("pick_tool", "pass the tweezers", {"tool_identifier": "tweezers"}),
+        ("pick_tool", "need the hemostat", {"tool_identifier": "forceps"}),
         ("open_scan", "open CT scan", {"scan_type": "ct"}),
         ("open_scan", "show mri", {"scan_type": "mri"}),
         ("zoom_display", "zoom in 2x", {"direction": "IN", "factor": 2.0}),

@@ -37,6 +37,13 @@ DEFAULT_SCAN_METADATA: Dict[str, Dict[str, Any]] = {
     "xray": {"total_slices": 1, "name": "Planar Radiograph (Chest PA)", "planar": True},
 }
 
+VALID_SCAN_TYPES = frozenset(DEFAULT_SCAN_METADATA.keys())
+VALID_TOOLS = frozenset({"scalpel", "scissors", "forceps", "tweezers"})
+MIN_ZOOM = 1.0
+MAX_ZOOM = 10.0
+DEFAULT_ZOOM_FACTOR = 2.0
+MAX_MILESTONES = 50
+
 
 @dataclass
 class MonitorState:
@@ -45,7 +52,7 @@ class MonitorState:
     current_slice: int = 1
     total_slices: int = 16
     zoom_factor: float = 1.0  # Clamped between 1.0 and 10.0
-    held_tool: Optional[str] = None  # "scalpel", "forceps", "scissors", "hemostat" or None
+    held_tool: Optional[str] = None  # "scalpel", "forceps", "scissors", "tweezers" or None
     recent_milestones: List[Dict[str, Any]] = field(default_factory=list)
     emergency_active: bool = False
     last_command: Optional[Dict[str, Any]] = None
@@ -138,3 +145,98 @@ class MonitorState:
             self.current_slice = 1
             self.total_slices = 16
             self.zoom_factor = 1.0
+
+    def open_scan(self, scan_type: str) -> bool:
+        """Activates a diagnostic scan modality and resets slice/zoom viewport state."""
+        norm = str(scan_type).strip().lower()
+        if norm not in VALID_SCAN_TYPES:
+            return False
+        with self._lock:
+            self.active_scan = norm
+            self.current_slice = 1
+            self.zoom_factor = 1.0
+            meta = DEFAULT_SCAN_METADATA.get(norm, {})
+            self.total_slices = int(meta.get("total_slices", 16))
+        return True
+
+    def close_scan(self, target_scan: Optional[str] = None) -> bool:
+        """Closes the active scan if target_scan matches or is omitted."""
+        with self._lock:
+            if not target_scan or str(target_scan).strip().lower() == self.active_scan:
+                self.reset_scan()
+                return True
+            return False
+
+    def zoom(self, direction: str = "IN", factor: float = DEFAULT_ZOOM_FACTOR) -> float:
+        """Applies magnification or reduction clamped to [MIN_ZOOM, MAX_ZOOM]."""
+        eff_factor = float(factor) if factor and factor > 0 else DEFAULT_ZOOM_FACTOR
+        with self._lock:
+            if str(direction).upper() == "OUT":
+                new_zoom = self.zoom_factor / eff_factor
+            else:
+                new_zoom = self.zoom_factor * eff_factor
+            self.zoom_factor = round(max(MIN_ZOOM, min(MAX_ZOOM, new_zoom)), 2)
+            return self.zoom_factor
+
+    def navigate_slice(
+        self,
+        slice_index: Optional[int] = None,
+        direction: Optional[str] = None,
+        step_count: int = 1,
+    ) -> int:
+        """Moves the active cross-sectional slice directly or relatively, bounded to [1, total_slices]."""
+        with self._lock:
+            max_slices = max(1, int(self.total_slices))
+            if self.active_scan == "xray" or max_slices <= 1:
+                self.current_slice = 1
+                return 1
+
+            if slice_index is not None:
+                self.current_slice = max(1, min(max_slices, int(slice_index)))
+            elif direction is not None:
+                step = max(1, int(step_count))
+                if str(direction).upper() == "PREVIOUS":
+                    self.current_slice = max(1, self.current_slice - step)
+                else:
+                    self.current_slice = min(max_slices, self.current_slice + step)
+            return self.current_slice
+
+    def record_milestone(
+        self,
+        event_name: str,
+        comment: str = "",
+        command_id: str = "cmd_manual",
+        timestamp: Optional[float] = None,
+    ) -> bool:
+        """Appends a surgical milestone record, enforcing FIFO MAX_MILESTONES cap."""
+        clean_name = str(event_name).strip()
+        if not clean_name:
+            return False
+        record = {
+            "event_name": clean_name,
+            "comment": str(comment).strip(),
+            "timestamp": float(timestamp if timestamp is not None else time.time()),
+            "command_id": str(command_id),
+        }
+        with self._lock:
+            self.recent_milestones.append(record)
+            if len(self.recent_milestones) > MAX_MILESTONES:
+                self.recent_milestones.pop(0)
+        return True
+
+    def set_emergency(self, active: bool) -> None:
+        """Sets or clears the software emergency interlock flag."""
+        with self._lock:
+            self.emergency_active = bool(active)
+
+    def set_held_tool(self, tool: Optional[str]) -> bool:
+        """Updates or clears held_tool, validating against canonical tool identifiers."""
+        with self._lock:
+            if tool is None:
+                self.held_tool = None
+                return True
+            norm = str(tool).strip().lower()
+            if norm not in VALID_TOOLS:
+                return False
+            self.held_tool = norm
+            return True
