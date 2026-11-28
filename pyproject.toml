@@ -46,12 +46,6 @@ vision = [
     "ultralytics>=8.0.0",
     "pyrealsense2>=2.50.0; platform_machine != 'armv7l'",
 ]
-vision-tools = [
-    "open3d>=0.18.0",
-    "pillow-heif>=0.16.0",
-    "pycocotools>=2.0.7",
-    "pyyaml>=6.0",
-]
 robot = [
     "ur-rtde>=1.6.5",
 ]
@@ -59,6 +53,12 @@ robot = [
 [dependency-groups]
 dev = [
     "pytest>=8.0.0",
+]
+vision-tools = [
+    "open3d>=0.18.0",
+    "pillow-heif>=0.16.0",
+    "pycocotools>=2.0.7",
+    "pyyaml>=6.0",
 ]
 
 [tool.uv]
