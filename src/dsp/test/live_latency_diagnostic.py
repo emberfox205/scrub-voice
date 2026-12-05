@@ -150,6 +150,7 @@ def run_diagnostic(
     wav_path: Optional[Path],
     device: str,
     max_sources: int,
+    max_ecapa_per_frame: int,
     save_plot: bool,
 ) -> Dict[str, Any]:
     vad, localizer, beamformer, verifier = initialize_system()
@@ -282,14 +283,17 @@ def run_diagnostic(
                 enhanced_streams = beamformer.beamform(chunk, target_angles=target_angles)
                 beam_ms = (time.perf_counter() - t0) * 1000.0
 
-                # Gate 4: ECAPA-TDNN (1.5s tumbling window)
+                # Gate 4: ECAPA-TDNN (1.5s tumbling window, staggered by max_ecapa_per_frame)
                 t0 = time.perf_counter()
                 ecapa_calls = 0
                 scores_info = []
                 for angle, stream in zip(target_angles, enhanced_streams):
                     candidate_buffers.setdefault(angle, []).append(stream.copy())
-                    if len(candidate_buffers[angle]) >= VERIFICATION_CHUNKS:
-                        cand_audio = np.concatenate(candidate_buffers[angle])
+                    if (
+                        len(candidate_buffers[angle]) >= VERIFICATION_CHUNKS
+                        and ecapa_calls < max_ecapa_per_frame
+                    ):
+                        cand_audio = np.concatenate(candidate_buffers[angle][-VERIFICATION_CHUNKS:])
                         is_doc, score = verifier.verify(cand_audio, doctor_embedding)
                         ecapa_calls += 1
                         tag = "DOC" if is_doc else "AUX"
@@ -317,8 +321,11 @@ def run_diagnostic(
                     f"#{frame_count:03d} | LOC [{ang_str}] ({loc_ms:5.1f}ms) | "
                     f"BEAM ({beam_ms:4.1f}ms){extra} | Total: {total_ms:5.1f} ms"
                 )
-    except KeyboardInterrupt:
-        print("\n🛑 Diagnostic stopped early by user (Ctrl+C). Summarizing collected frames...")
+    except (KeyboardInterrupt, EOFError) as exc:
+        if isinstance(exc, EOFError):
+            print(f"\n⚠️ Stream ended early ({exc}). Summarizing {len(records)} collected frames...")
+        else:
+            print("\n🛑 Diagnostic stopped early by user (Ctrl+C). Summarizing collected frames...")
 
     # Aggregate statistics
     def _bucket_stats(bucket_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -402,6 +409,12 @@ def main() -> None:
     parser.add_argument("--wav", type=Path, default=None, help="Optional multi-channel WAV path instead of live mic")
     parser.add_argument("--device", type=str, default=DEVICE, help="ALSA device name on Raspberry Pi")
     parser.add_argument("--max-sources", type=int, default=3, help="Max concurrent tracked speakers (default: 3)")
+    parser.add_argument(
+        "--max-ecapa-per-frame",
+        type=int,
+        default=1,
+        help="Max ECAPA verifications per 0.5s frame to prevent >500ms ALSA XRUNs (default: 1)",
+    )
     parser.add_argument("--no-plot", action="store_true", help="Skip generating PNG latency chart")
     args = parser.parse_args()
 
@@ -410,6 +423,7 @@ def main() -> None:
         wav_path=args.wav,
         device=args.device,
         max_sources=args.max_sources,
+        max_ecapa_per_frame=args.max_ecapa_per_frame,
         save_plot=not args.no_plot,
     )
 
