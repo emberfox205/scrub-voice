@@ -25,11 +25,9 @@ class DuoFilterStreamingDenoiser:
     Stateful streaming DuoFilter ONNX inference engine configured for 0.5s chunks (8,000 samples).
     Matches the system-wide chunk specification of scrub-voice (AudioStreamer, Silero VAD, DAS Beamformer).
 
-    Enhanced with the 4-Pillar Continuous Psychoacoustic Slope & Hybrid Architecture:
-      1. Continuous Psychoacoustic Slope (-12 dB -> -6 dB -> 0 dB smooth cosine curve)
-      2. Strict Magnitude-Only Phase Preservation (100% Delay-and-Sum beamformed phase)
-      3. Micro-Dither Injection (-65 dBFS noise floor to stabilize Kaldi CMVN variance)
-      4. Soft-Knee SNR Dynamic Blend (automatic auto-tuning between loud speech and pauses)
+    By default, outputs the ONNX SM-DM model prediction directly (outputs[0] -> iSTFT) with
+    no external post-processing. Optional post-processing rails (continuous slope gain floor,
+    micro-dither, soft-knee SNR blend) can be enabled explicitly via constructor arguments.
     """
 
     def __init__(
@@ -41,18 +39,17 @@ class DuoFilterStreamingDenoiser:
         win_length: int = 512,
         chunk_samples: int = 8000,  # 0.5s @ 16 kHz
         threads: int = 1,
-        atten_lim_db: Optional[float] = 20.0,
-        split_band_hz: Optional[float] = 2500.0,
-        continuous_slope: bool = True,
+        atten_lim_db: Optional[float] = None,
+        split_band_hz: Optional[float] = None,
+        continuous_slope: bool = False,
         f_low: float = 1000.0,
         f_high: float = 3000.0,
         atten_low_db: float = 12.0,
         atten_high_db: float = 0.0,
-        dither_dbfs: Optional[float] = -65.0,
-        enable_snr_blend: bool = True,
+        dither_dbfs: Optional[float] = None,
+        enable_snr_blend: bool = False,
         snr_low_db: float = 8.0,
         snr_high_db: float = 18.0,
-        phase_preservation: bool = True,
     ):
         if model_path is None:
             self.model_path = DEFAULT_MODEL_PATH
@@ -76,11 +73,10 @@ class DuoFilterStreamingDenoiser:
         self.f_high = f_high
         self.atten_low_db = atten_low_db
         self.atten_high_db = atten_high_db
-        self.phase_preservation = phase_preservation
         self.enable_snr_blend = enable_snr_blend
 
         # Legacy parameters support
-        self.atten_lim_db = atten_lim_db if atten_lim_db is not None else 20.0
+        self.atten_lim_db = atten_lim_db
         self.split_band_hz = split_band_hz
 
         n_bins = self.n_fft // 2 + 1
@@ -146,12 +142,9 @@ class DuoFilterStreamingDenoiser:
             str(self.model_path), sess_options=session_options, providers=["CPUExecutionProvider"]
         )
 
-        # Cache shapes for streaming convolutional and recurrent states
+        # Cache shapes for streaming convolutional (kt=3) and recurrent states
         self.cache_shapes = {
             "enc0_cache": (1, 9, 2, 128),
-            "enc1_cache": (1, 64, 2, 128),
-            "enc2_cache": (1, 64, 2, 64),
-            "enc3_cache": (1, 64, 2, 32),
             "glu_cache": (1, 64, 2, 16),
             "gru_state": (1, 16, 64),
         }
@@ -209,32 +202,21 @@ class DuoFilterStreamingDenoiser:
 
         enh_stft = outputs[0]  # [1, 2, T=32, 257]
         self.states["enc0_cache"] = outputs[1]
-        self.states["enc1_cache"] = outputs[2]
-        self.states["enc2_cache"] = outputs[3]
-        self.states["enc3_cache"] = outputs[4]
-        self.states["glu_cache"] = outputs[5]
-        self.states["gru_state"] = outputs[6]
+        self.states["glu_cache"] = outputs[2]
+        self.states["gru_state"] = outputs[3]
 
         enh_stft_t = torch.from_numpy(enh_stft)
 
         if self.continuous_slope and self.gain_floor is not None:
-            # Pillar 1 & 2: Continuous Psychoacoustic Slope + Strict Phase Preservation
+            # Continuous Psychoacoustic Slope magnitude floor
             noisy_mag = torch.sqrt(stft[:, 0] ** 2 + stft[:, 1] ** 2 + 1e-12)
             enh_mag = torch.sqrt(enh_stft_t[:, 0] ** 2 + enh_stft_t[:, 1] ** 2 + 1e-12)
 
             floor_mag = self.gain_floor.to(device=enh_mag.device) * noisy_mag
             effective_mag = torch.maximum(enh_mag, floor_mag)
 
-            if self.phase_preservation:
-                # Recombine 100% authentic Delay-and-Sum beamformed phase
-                unit_real = stft[:, 0] / noisy_mag
-                unit_imag = stft[:, 1] / noisy_mag
-                out_real = effective_mag * unit_real
-                out_imag = effective_mag * unit_imag
-                enh_stft_t = torch.stack([out_real, out_imag], dim=1)
-            else:
-                scale = effective_mag / (enh_mag + 1e-12)
-                enh_stft_t = enh_stft_t * scale.unsqueeze(1)
+            scale = effective_mag / (enh_mag + 1e-12)
+            enh_stft_t = enh_stft_t * scale.unsqueeze(1)
         else:
             # Legacy branch: Minimum Gain Floor Clamping + Split-Band Consonant Shield
             if self.atten_lim_db is not None and self.atten_lim_db < 100.0:
@@ -363,14 +345,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "--atten-lim-db",
         type=float,
-        default=20.0,
-        help="Attenuation limit in dB (e.g. 20.0 to preserve natural floor for ASR, or >= 100 for full suppression)",
+        default=None,
+        help="Optional attenuation limit in dB (default: None to use raw model output)",
     )
     parser.add_argument(
         "--split-band-hz",
         type=float,
-        default=2500.0,
-        help="Split-band frequency in Hz (default: 2500.0 to shield consonants for ASR, or 0 / >= 8000 to disable)",
+        default=None,
+        help="Optional split-band frequency in Hz (default: None to disable)",
     )
     parser.add_argument(
         "--f-low",
@@ -393,22 +375,34 @@ if __name__ == "__main__":
     parser.add_argument(
         "--dither-dbfs",
         type=float,
-        default=-65.0,
-        help="Micro-dither floor in dBFS (default: -65.0 dBFS)",
+        default=None,
+        help="Optional micro-dither floor in dBFS (default: None to disable)",
+    )
+    parser.add_argument(
+        "--continuous-slope",
+        dest="continuous_slope",
+        action="store_true",
+        help="Enable legacy continuous psychoacoustic slope gain floor",
     )
     parser.add_argument(
         "--no-continuous-slope",
         dest="continuous_slope",
         action="store_false",
-        help="Disable continuous slope and revert to legacy split-band filter",
+        help="Disable continuous slope gain floor (default)",
+    )
+    parser.add_argument(
+        "--snr-blend",
+        dest="snr_blend",
+        action="store_true",
+        help="Enable soft-knee SNR dynamic blending",
     )
     parser.add_argument(
         "--no-snr-blend",
         dest="snr_blend",
         action="store_false",
-        help="Disable soft-knee SNR dynamic blending",
+        help="Disable soft-knee SNR dynamic blending (default)",
     )
-    parser.set_defaults(continuous_slope=True, snr_blend=True)
+    parser.set_defaults(continuous_slope=False, snr_blend=False)
     args = parser.parse_args()
 
     denoiser = DuoFilterStreamingDenoiser(

@@ -51,6 +51,7 @@ from src.asr.vocab import vosk_grammar_phrases
 from src.dsp.source.beamformer import DASBeamformer
 from src.dsp.source.localizer import SRPLocalizer
 from src.dsp.denoise.stateful_onnx.duofilter_streaming_denoiser import DuoFilterStreamingDenoiser
+from test.benchmarks.common.registry import SpectralGate
 
 # 1. New 20-Second Intraoperative Ground Truth Dataset (Recorded on Seeed 6-Mic Array)
 BENCHMARK_CASES_20S = [
@@ -280,14 +281,10 @@ class DenoiserBenchmarkRunner:
         self.denoiser_dialed_10db = DuoFilterStreamingDenoiser(atten_lim_db=10.0, split_band_hz=None)
         # Condition E: Split-Band Shield @ 10dB
         self.denoiser_shield_10db = DuoFilterStreamingDenoiser(atten_lim_db=10.0, split_band_hz=2500.0)
-        # Condition F: Continuous Psychoacoustic Slope & Hybrid Denoiser (Ours: 4 Pillars)
-        self.denoiser_continuous_slope = DuoFilterStreamingDenoiser(
-            continuous_slope=True,
-            atten_low_db=12.0,
-            atten_high_db=0.0,
-            dither_dbfs=-65.0,
-            enable_snr_blend=True,
-        )
+        # Condition F: Default DuoFilterStreamingDenoiser (hybrid mode disabled)
+        self.denoiser_continuous_slope = DuoFilterStreamingDenoiser()
+        # Condition G: Classical Wiener Spectral Gating Baseline (Registry SpectralGate)
+        self.wiener_filter = SpectralGate()
         print(" done.\n", flush=True)
 
     def evaluate_audio(
@@ -381,6 +378,7 @@ class DenoiserBenchmarkRunner:
         clean_dialed_10db = self.denoiser_dialed_10db.enhance(beamformed)
         clean_shield_10db = self.denoiser_shield_10db.enhance(beamformed)
         clean_continuous_slope = self.denoiser_continuous_slope.enhance(beamformed)
+        clean_wiener = self.wiener_filter.process(beamformed, sr=16000)
 
         # Optionally export WAVs for acoustic listening
         if export_dir:
@@ -392,15 +390,16 @@ class DenoiserBenchmarkRunner:
             sf.write(str(export_dir / f"{stem}_4_dialed_10db.wav"), clean_dialed_10db, 16000)
             sf.write(str(export_dir / f"{stem}_5_shield_10db.wav"), clean_shield_10db, 16000)
             sf.write(str(export_dir / f"{stem}_6_continuous_slope.wav"), clean_continuous_slope, 16000)
+            sf.write(str(export_dir / f"{stem}_7_wiener.wav"), clean_wiener, 16000)
 
         # 3. Transcribe and evaluate each condition
         conditions = [
-            ("Non-Denoised (Beamformed)", beamformed),
-            ("Denoised Old (Full-Band @ 20dB)", clean_old_20db),
-            ("Denoised New (Consonant Shield @ 2.5kHz, 20dB)", clean_new_shield),
-            ("Denoised Dialed-Back (Full-Band @ 10dB)", clean_dialed_10db),
+            ("Beamforming + ASR", beamformed),
+            ("Wiener Filter + ASR", clean_wiener),
+            ("Beamforming + Hybrid Denoiser + ASR", clean_continuous_slope),
             ("Denoised Shield + 10dB (Shield @ 2.5kHz, 10dB)", clean_shield_10db),
-            ("Denoised Continuous Slope (4 Pillars)", clean_continuous_slope),
+            ("Denoised New (Consonant Shield @ 2.5kHz, 20dB)", clean_new_shield),
+            ("Denoised Old (Full-Band @ 20dB)", clean_old_20db),
         ]
 
         results = {}

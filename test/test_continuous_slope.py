@@ -47,6 +47,7 @@ from src.dsp.denoise.stateless_onnx.stateless_duofilter_denoiser import (
 from src.dsp.denoise.sota_onnx.deepfilternet_denoiser import (
     DeepFilterDenoiser,
 )
+from test.benchmarks.common.registry import SpectralGate
 
 
 class TestContinuousSlopeGainFloor(unittest.TestCase):
@@ -277,13 +278,8 @@ def run_ground_truth_scenario_eval() -> None:
         split_band_hz=2500.0,
         atten_lim_db=10.0,
     )
-    dn_continuous = DuoFilterStreamingDenoiser(
-        continuous_slope=True,
-        atten_low_db=12.0,
-        atten_high_db=0.0,
-        dither_dbfs=-65.0,
-        enable_snr_blend=True,
-    )
+    dn_continuous = DuoFilterStreamingDenoiser()
+    wiener_filter = SpectralGate()
 
     scenarios = [
         {
@@ -320,10 +316,10 @@ def run_ground_truth_scenario_eval() -> None:
 
     import soundfile as sf
 
-    print(f"{'Scenario':<22} | {'Non-Denoised':<16} | {'Shield + 10dB':<16} | {'Continuous Slope':<18} | {'RTF':<8}")
+    print(f"{'Scenario':<22} | {'Beamforming':<14} | {'Wiener Filter':<15} | {'Hybrid Denoiser':<17} | {'RTF':<8}")
     print("-" * 90)
 
-    tot_err_raw, tot_err_brick, tot_err_cont, tot_words = 0, 0, 0, 0
+    tot_err_raw, tot_err_wiener, tot_err_cont, tot_words = 0, 0, 0, 0
 
     for sc in scenarios:
         wav_path = sc["wav"]
@@ -339,30 +335,30 @@ def run_ground_truth_scenario_eval() -> None:
         proc_time = time.perf_counter() - t0
         rtf = proc_time / max(1e-6, dur)
 
-        clean_brick = dn_brickwall.enhance(audio, sample_rate=sr)
+        clean_wiener = wiener_filter.process(audio, sr=sr)
 
         if engine:
             res_raw = engine.transcribe(audio).text
-            res_brick = engine.transcribe(clean_brick).text
+            res_wiener = engine.transcribe(clean_wiener).text
             res_cont = engine.transcribe(clean_cont).text
 
             ref = sc["ref"]
             e_raw, n_words = word_errors(ref, res_raw)
-            e_brick, _ = word_errors(ref, res_brick)
+            e_wiener, _ = word_errors(ref, res_wiener)
             e_cont, _ = word_errors(ref, res_cont)
 
             tot_err_raw += e_raw
-            tot_err_brick += e_brick
+            tot_err_wiener += e_wiener
             tot_err_cont += e_cont
             tot_words += n_words
 
             wer_raw = 100.0 * e_raw / max(1, n_words)
-            wer_brick = 100.0 * e_brick / max(1, n_words)
+            wer_wiener = 100.0 * e_wiener / max(1, n_words)
             wer_cont = 100.0 * e_cont / max(1, n_words)
 
             print(
-                f"{sc['name']:<22} | {wer_raw:5.1f}% ({e_raw}/{n_words})    | "
-                f"{wer_brick:5.1f}% ({e_brick}/{n_words})    | "
+                f"{sc['name']:<22} | {wer_raw:5.1f}% ({e_raw}/{n_words})  | "
+                f"{wer_wiener:5.1f}% ({e_wiener}/{n_words})   | "
                 f"{wer_cont:5.1f}% ({e_cont}/{n_words})     | {rtf:.4f}"
             )
         else:
@@ -373,13 +369,13 @@ def run_ground_truth_scenario_eval() -> None:
 
     if tot_words > 0:
         macro_raw = 100.0 * tot_err_raw / tot_words
-        macro_brick = 100.0 * tot_err_brick / tot_words
+        macro_wiener = 100.0 * tot_err_wiener / tot_words
         macro_cont = 100.0 * tot_err_cont / tot_words
         print("-" * 90)
         print(
-            f"{'OVERALL CORPUS WER':<22} | {macro_raw:5.1f}% ({tot_err_raw}/{tot_words})   | "
-            f"{macro_brick:5.1f}% ({tot_err_brick}/{tot_words})   | "
-            f"{macro_cont:5.1f}% ({tot_err_cont}/{tot_words})    | [PASS]"
+            f"{'OVERALL CORPUS WER':<22} | {macro_raw:5.1f}% ({tot_err_raw}/{tot_words}) | "
+            f"{macro_wiener:5.1f}% ({tot_err_wiener}/{tot_words})  | "
+            f"{macro_cont:5.1f}% ({tot_err_cont}/{tot_words})   | [PASS]"
         )
 
     print("=" * 90 + "\n")

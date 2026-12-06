@@ -85,16 +85,16 @@ def run_dsp_service(
     vad_threshold: float = 0.5,
     realtime: bool = True,
     loop: bool = False,
-    atten_lim_db: Optional[float] = 20.0,
-    split_band_hz: Optional[float] = 2500.0,
+    atten_lim_db: Optional[float] = None,
+    split_band_hz: Optional[float] = None,
     silence_hangover_sec: float = 1.5,
-    continuous_slope: bool = True,
+    continuous_slope: bool = False,
     f_low: float = 1000.0,
     f_high: float = 3000.0,
     atten_low_db: float = 12.0,
     atten_high_db: float = 0.0,
-    dither_dbfs: Optional[float] = -65.0,
-    enable_snr_blend: bool = True,
+    dither_dbfs: Optional[float] = None,
+    enable_snr_blend: bool = False,
     snr_low_db: float = 8.0,
     snr_high_db: float = 18.0,
 ) -> None:
@@ -328,14 +328,14 @@ def main() -> None:
     parser.add_argument(
         "--atten-lim-db",
         type=float,
-        default=20.0,
-        help="Attenuation limit in dB (default: 20.0 to preserve natural acoustic floor for ASR, or >= 100 for full suppression)",
+        default=None,
+        help="Optional attenuation limit in dB (default: None to use raw model output)",
     )
     parser.add_argument(
         "--split-band-hz",
         type=float,
-        default=2500.0,
-        help="Split-band frequency in Hz (default: 2500.0 to shield consonants for ASR, or 0 / >= 8000 to disable)",
+        default=None,
+        help="Optional split-band frequency in Hz (default: None to disable)",
     )
     parser.add_argument(
         "--silence-hangover-sec",
@@ -370,22 +370,34 @@ def main() -> None:
     parser.add_argument(
         "--dither-dbfs",
         type=float,
-        default=-65.0,
-        help="Micro-dither floor in dBFS for Kaldi CMVN stabilization (default: -65.0 dBFS)",
+        default=None,
+        help="Optional micro-dither floor in dBFS for Kaldi CMVN stabilization (default: None to disable)",
+    )
+    parser.add_argument(
+        "--continuous-slope",
+        dest="continuous_slope",
+        action="store_true",
+        help="Enable legacy continuous psychoacoustic slope gain floor",
     )
     parser.add_argument(
         "--no-continuous-slope",
         dest="continuous_slope",
         action="store_false",
-        help="Disable continuous slope and revert to legacy split-band filter",
+        help="Disable continuous slope gain floor (default)",
+    )
+    parser.add_argument(
+        "--snr-blend",
+        dest="snr_blend",
+        action="store_true",
+        help="Enable soft-knee SNR dynamic blending",
     )
     parser.add_argument(
         "--no-snr-blend",
         dest="snr_blend",
         action="store_false",
-        help="Disable soft-knee SNR dynamic blending",
+        help="Disable soft-knee SNR dynamic blending (default)",
     )
-    parser.set_defaults(denoise=True, spatial=True, realtime=True, continuous_slope=True, snr_blend=True)
+    parser.set_defaults(denoise=True, spatial=True, realtime=True, continuous_slope=False, snr_blend=False)
 
     args = parser.parse_args()
     run_dsp_service(

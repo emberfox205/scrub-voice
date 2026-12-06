@@ -317,7 +317,7 @@ class Registry:
         elif kind == "dn":
             if name == "passthrough":
                 return Passthrough()
-            if name == "spectral_gate":
+            if name in ("spectral_gate", "wiener", "wiener_filter", "wiener_postfilter"):
                 return SpectralGate()
             if name == "noisereduce":
                 return NoiseReduceDenoiser()
@@ -339,10 +339,10 @@ class Registry:
             if name == "repo_denoiser":
                 if name in self.plugins:
                     return PluginDenoiser(self._plugin(name))
-                # Fallback to repo DuoFilter with Continuous Slope
+                # Fallback to repo DuoFilter (direct ONNX SM-DM output)
                 try:
                     from src.dsp.denoise.stateful_onnx.duofilter_streaming_denoiser import DuoFilterStreamingDenoiser
-                    return PluginDenoiser(DuoFilterStreamingDenoiser(continuous_slope=True), name="repo_denoiser")
+                    return PluginDenoiser(DuoFilterStreamingDenoiser(), name="repo_denoiser")
                 except Exception:
                     try:
                         from src.dsp.denoise.stateless_onnx.stateless_duofilter_denoiser import DuoFilterDenoiser

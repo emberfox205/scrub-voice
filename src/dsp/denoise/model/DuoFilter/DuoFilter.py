@@ -1,9 +1,14 @@
 import torch
 from torch import nn, Tensor
 import torch.nn.functional as F
-from src.dsp.denoise.model.DuoFilter.ERBFilterBank import ERBFilterBank
-from src.dsp.denoise.model.DuoFilter.EMANorm import CausalEmaNorm
-from src.dsp.denoise.model.DuoFilter.Layer import CausalDepthwiseConv2d, CausalDepthwiseConvTranspose2d, PConv2d, get_groups
+try:
+    from .ERBFilterBank import ERBFilterBank
+    from .EMANorm import CausalEmaNorm
+    from .Layer import CausalDepthwiseConv2d, CausalDepthwiseConvTranspose2d, PConv2d, get_groups
+except (ImportError, ValueError):
+    from src.dsp.denoise.model.DuoFilter.ERBFilterBank import ERBFilterBank
+    from src.dsp.denoise.model.DuoFilter.EMANorm import CausalEmaNorm
+    from src.dsp.denoise.model.DuoFilter.Layer import CausalDepthwiseConv2d, CausalDepthwiseConvTranspose2d, PConv2d, get_groups
 
 
 class CausalSeparableConv2d(nn.Module):
@@ -126,11 +131,12 @@ class DuoFilter(nn.Module):
     Full Pipeline:
         STFT -> BM -> SFE -> Separable Encoder -> ADCB Bottleneck -> Separable Decoder -> CRM -> BS -> iSTFT
     """
-    def __init__(self, beta: float = 2.0, use_skip_pconv: bool = False, dropout_p: float = 0.1, use_ema_norm: bool = False):
+    def __init__(self, beta: float = 2.0, use_skip_pconv: bool = False, dropout_p: float = 0.1, use_ema_norm: bool = False, use_sm_dm: bool = True):
         super().__init__()
         self.beta = beta
         self.use_skip_pconv = use_skip_pconv
         self.use_ema_norm = use_ema_norm
+        self.use_sm_dm = use_sm_dm
         self.erb = ERBFilterBank(n_fft=512, fs=16000, n_linear=64, n_erb=64)
 
         if self.use_ema_norm:
@@ -139,10 +145,11 @@ class DuoFilter(nn.Module):
             self.ema_norm = nn.Identity()
         
         # Causal Depthwise-Separable Encoder
+        # enc0: Full-band initial feature projection (kt=3, kf=3, stride=(1, 1))
         self.enc0 = CausalSeparableConv2d(9, 64, kernel_size=(3, 3), stride=(1, 1), dropout_p=dropout_p)
-        self.enc1 = CausalSeparableConv2d(64, 64, kernel_size=(3, 3), stride=(1, 2), dropout_p=dropout_p)
-        self.enc2 = CausalSeparableConv2d(64, 64, kernel_size=(3, 3), stride=(1, 2), dropout_p=dropout_p)
-        self.enc3 = CausalSeparableConv2d(64, 64, kernel_size=(3, 3), stride=(1, 2), dropout_p=dropout_p)
+        self.enc1 = CausalSeparableConv2d(64, 64, kernel_size=(1, 3), stride=(1, 2), dropout_p=dropout_p)
+        self.enc2 = CausalSeparableConv2d(64, 64, kernel_size=(1, 3), stride=(1, 2), dropout_p=dropout_p)
+        self.enc3 = CausalSeparableConv2d(64, 64, kernel_size=(1, 3), stride=(1, 2), dropout_p=dropout_p)
 
         # Skip Connection Projections
         if self.use_skip_pconv:
@@ -159,7 +166,8 @@ class DuoFilter(nn.Module):
         # ADCB Dilated-Recurrent Bottleneck
         self.bottleneck = ADCB_Temporal_Bottleneck(channels=64, dropout_p=dropout_p)
 
-        # Causal Depthwise-Separable Trannsposed Conv Decoder
+        # Causal Depthwise-Separable Transposed Conv Decoder
+        # up3, up2, up1: 1D Frequency Upsampling Stages (kt=1, kf=3, stride=(1, 2) on F axis only)
         self.up3 = CausalSeparableConvTranspose2d(64, 64, kernel_size=(1, 3), stride=(1, 2), dropout_p=dropout_p)
         self.up2 = CausalSeparableConvTranspose2d(64, 64, kernel_size=(1, 3), stride=(1, 2), dropout_p=dropout_p)
         self.up1 = CausalSeparableConvTranspose2d(64, 64, kernel_size=(1, 3), stride=(1, 2), dropout_p=dropout_p)
@@ -184,16 +192,9 @@ class DuoFilter(nn.Module):
         # Apply Causal EMA Norm
         feat_sub = self.ema_norm(feat_sub)
 
-        # 2. Subband Feature Extraction (SFE: context sliding window k = 3)
+        # 2. Subband Feature Extraction (SFE: context unfoldng k = 3)
         x_pad = F.pad(feat_sub, (1, 1, 0, 0), mode='reflect')
-
-        # Slice left, center, and right context bins (equivalent to unfold k=3, step=1)
-        w0 = x_pad[:, :, :, :-2]   # left neighbor
-        w1 = x_pad[:, :, :, 1:-1]  # center bin
-        w2 = x_pad[:, :, :, 2:]    # right neighbor
-
-        # Stack along window dim and flatten into 9 channels (3 channels x 3 bins)
-        feat_sfe = torch.stack([w0, w1, w2], dim=2).flatten(1, 2)  # Shape: (B, 9, T, 128)
+        feat_sfe = x_pad.unfold(dimension=-1, size=3, step=1).permute(0, 1, 4, 2, 3).reshape(noisy_stft.shape[0], 9, -1, 128)
 
         # 3. Causal Depthwise-Separable Encoder
         x0 = self.enc0(feat_sfe)  # (B, 64, T, 128)
@@ -213,11 +214,45 @@ class DuoFilter(nn.Module):
         crm_sub = self.beta * torch.tanh(self.final_conv(d0) / self.beta)
 
         # 7. Matrix Band Splitting to 257 linear bins
-        crm_full = self.erb.bs(crm_sub)
-        Mr, Mi = crm_full[:, 0], crm_full[:, 1]
+        if not self.use_sm_dm:
+            crm_full = self.erb.bs(crm_sub)
+            Mr, Mi = crm_full[:, 0], crm_full[:, 1]
 
-        # 8. Complex Ration Masking Synthesis
-        Sr = Yr * Mr - Yi * Mi
-        Si = Yr * Mi + Yi * Mr
+            # 8. Complex Ration Masking Synthesis
+            Sr = Yr * Mr - Yi * Mi
+            Si = Yr * Mi + Yi * Mr
+
+            return torch.stack([Sr, Si], dim=1)
+
+        # SM-DM: Subband Magnitude Decoupled Masking
+        # 1. Low-Band (0 - 2 kHz, bins 0..63): Full Complex Ratio Masking (CRM)
+        y_low_r = Yr[:, :, :64]
+        y_low_i = Yi[:, :, :64]
+        m_low_r = crm_sub[:, 0, :, :64]
+        m_low_i = crm_sub[:, 1, :, :64]
+
+        s_low_r = y_low_r * m_low_r - y_low_i * m_low_i
+        s_low_i = y_low_r * m_low_i + y_low_i * m_low_r
+
+        # 2. High-band (2 - 8 kHz, subbands 64...127): Sub-band Magnitude Scaling
+        m_high_r = crm_sub[:, 0, :, 64:]
+        m_high_i = crm_sub[:, 1, :, 64:]
+
+        # Magnitude gain with epsilon floor inside sqrt
+        g_erb = torch.sqrt(m_high_r.pow(2) + m_high_i.pow(2) + 1e-8)  # [B, T, 64]
+
+        # Interpolate 64 ERB subbands -> 193 linear bins via bs_matrix.t(), bs_matrix: [193, 64] -> [64, 193]
+        g_linear = torch.matmul(g_erb, self.erb.bs_matrix.t())  # [B, T, 193]
+
+        y_high_r = Yr[:, :, 64:]
+        y_high_i = Yi[:, :, 64:]
+
+        # Scale high-frequency bins by real envelope; noisy phase is 100% preserved
+        s_high_r = y_high_r * g_linear
+        s_high_i = y_high_i * g_linear
+
+        # Assemble Full Enhanced Spectrum
+        Sr = torch.cat([s_low_r, s_high_r], dim=-1)  #[B, T, 257]
+        Si = torch.cat([s_low_i, s_high_i], dim=-1)  #[B, T, 257]
 
         return torch.stack([Sr, Si], dim=1)

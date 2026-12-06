@@ -18,6 +18,7 @@ Consult the guides in `docs/` whenever relevant to your current task:
 * `docs/COMMAND_SCHEMA_GUIDE.md`: Intent and slot JSON schema contracts between NLU and robot actuators.
 * `docs/RPI4_DEPLOYMENT_GUIDE.md`: Edge deployment instructions, environment setup, and benchmark scripts.
 * `docs/BENCHMARK_GUIDE.md`: Modular benchmark suite execution, runner hierarchy, and operational workflows.
+* `docs/ACOUSTIC_FRONTEND_BENCHMARK_REPORT.md`: Comparative empirical benchmark of Beamforming, Wiener Filter, and Continuous Slope Hybrid Denoiser.
 * `docs/BENCHMARK_IDEAS_AND_SPECIFICATION.md`: Theoretical framework, acoustic simulation, math formulations, and experimental specs.
 * `docs/TESTING_AND_DEBUG_GUIDE.md`: Developer testing manual, audio listening, edge verification, and troubleshooting.
 * `docs/BENCHMARK_SUITE_GUIDE.md`: Modular benchmark runners, architectural budgets, and statistical reporting.
