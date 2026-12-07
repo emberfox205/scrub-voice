@@ -71,9 +71,8 @@ class DoctorEnroller:
             chunk = streamer.read_chunk()
 
             if self.vad.is_speech_active(chunk):
-                # Mic 0 reference channel (avoids phase cancellation)
-                mono = chunk[0] if chunk.ndim > 1 else chunk
-                collected_speech.append(mono.astype(np.float32))
+                mono = self.vad.select_reference_channel(chunk).astype(np.float32)
+                collected_speech.append(mono)
                 total_samples += len(mono)
 
                 progress = min(100, int((total_samples / self.target_samples) * 100))

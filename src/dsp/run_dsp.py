@@ -273,9 +273,9 @@ def run_dsp_service(
                         mono_audio = beamformer.beamform(chunk, target_angles=detected_angles[0])
                     else:
                         angle_desc = "diffuse"
-                        mono_audio = np.mean(chunk, axis=0)
+                        mono_audio = vad.select_reference_channel(chunk)
                 else:
-                    mono_audio = np.mean(chunk, axis=0)
+                    mono_audio = vad.select_reference_channel(chunk)
 
                 # Mod 4: Neural Denoiser
                 if denoiser is not None:
