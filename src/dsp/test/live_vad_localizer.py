@@ -10,8 +10,9 @@ if str(dsp_dir) not in sys.path:
     sys.path.insert(0, str(dsp_dir))
 
 from source.audio_streamer import AudioStreamer
-from source.vad import SileroVAD
+from source.circuit_framing_config import AudioFramingConfig, CircularMicrophoneArray
 from source.localizer import SRPLocalizer
+from source.vad import SileroVAD
 
 # Hardware configuration constants
 DEVICE = "plughw:seeed8micvoicec,0"
@@ -29,10 +30,13 @@ def initialize_system():
     print("   ✓ Silero VAD ready & warmed up.")
 
     print("⏳ [2/3] Initializing SRP Localizer (Gate 2)...")
+    geometry = CircularMicrophoneArray(radius=0.04625)
+    framing = AudioFramingConfig(sample_rate=SAMPLE_RATE)
     localizer = SRPLocalizer(
-        sample_rate=SAMPLE_RATE,
-        radius=0.04625,
-        par_threshold=1.15
+        geometry=geometry,
+        framing=framing,
+        par_threshold=1.15,
+        max_sources=3,
     )
 
     # Cold-start warmup for FFT / NumPy

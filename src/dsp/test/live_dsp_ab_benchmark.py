@@ -544,6 +544,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--out", type=Path, default=DEFAULT_OUTPUT_DIR, help="Parent output directory")
     p.add_argument("--tag", type=str, default="", help="Optional scenario label appended to output folder")
     p.add_argument("--no-save-wav", action="store_true", help="Skip saving 16-bit WAV audio outputs")
+    p.add_argument("--no-save", action="store_true", help="Print table only without writing any files to disk")
     return p.parse_args()
 
 
@@ -583,6 +584,10 @@ def main() -> None:
     print("=" * 88)
     print(md_str)
     print("=" * 88)
+
+    if args.no_save:
+        print("\n[--no-save] Skipped writing files to disk.\n")
+        return
 
     stamp = time.strftime("%Y%m%d_%H%M%S") + (f"_{args.tag}" if args.tag else "")
     run_dir = args.out / f"live_ab_{stamp}"
