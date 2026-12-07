@@ -399,7 +399,7 @@ class DenoiserBenchmarkRunner:
         conditions = [
             ("Beamforming + ASR", beamformed),
             ("Wiener Filter + ASR", clean_wiener),
-            ("Beamforming + Hybrid Denoiser + ASR", clean_continuous_slope),
+            ("Beamforming + DuoFilter + ASR", clean_continuous_slope),
             ("Denoised Shield + 10dB (Shield @ 2.5kHz, 10dB)", clean_shield_10db),
             ("Denoised New (Consonant Shield @ 2.5kHz, 20dB)", clean_new_shield),
             ("Denoised Old (Full-Band @ 20dB)", clean_old_20db),

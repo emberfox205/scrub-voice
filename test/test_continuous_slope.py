@@ -202,14 +202,8 @@ class TestDenoiserIntegrations(unittest.TestCase):
     """Verifies end-to-end integration across DuoFilterStreaming, DuoFilter, and DeepFilter."""
 
     def test_duofilter_streaming_chunk(self):
-        """Processes 0.5s chunk and checks output validity and RTF budget."""
-        denoiser = DuoFilterStreamingDenoiser(
-            continuous_slope=True,
-            atten_low_db=12.0,
-            atten_high_db=0.0,
-            dither_dbfs=-65.0,
-            enable_snr_blend=True,
-        )
+        """Processes 0.5s chunk with pure DuoFilterStreamingDenoiser (hybrid mode disabled) and checks output validity and RTF budget."""
+        denoiser = DuoFilterStreamingDenoiser()
 
         dummy_chunk = np.random.randn(8000).astype(np.float32) * 0.05
 
@@ -223,17 +217,11 @@ class TestDenoiserIntegrations(unittest.TestCase):
         self.assertLess(rtf, 0.35, f"Streaming RTF {rtf:.3f} exceeded real-time budget")
 
     def test_stateless_duofilter(self):
-        """Verifies stateless DuoFilter with continuous slope."""
+        """Verifies pure stateless DuoFilter (hybrid mode disabled)."""
         model_path = REPO_ROOT / "src" / "dsp" / "denoise" / "onnx" / "duofilter.onnx"
         if not model_path.exists():
             self.skipTest("Stateless duofilter.onnx not present (migrated to duofilter_stateful.onnx)")
-        denoiser = DuoFilterDenoiser(
-            model_path=model_path,
-            continuous_slope=True,
-            atten_low_db=12.0,
-            dither_dbfs=-65.0,
-            enable_snr_blend=True,
-        )
+        denoiser = DuoFilterDenoiser(model_path=model_path)
         dummy_audio = np.random.randn(16000).astype(np.float32) * 0.05
         clean = denoiser.enhance(dummy_audio)
         self.assertEqual(clean.shape, (16000,))
@@ -273,11 +261,6 @@ def run_ground_truth_scenario_eval() -> None:
         print(f"[!] Vosk ASR engine not available for WER evaluation: {e}")
         engine = None
 
-    dn_brickwall = DuoFilterStreamingDenoiser(
-        continuous_slope=False,
-        split_band_hz=2500.0,
-        atten_lim_db=10.0,
-    )
     dn_continuous = DuoFilterStreamingDenoiser()
     wiener_filter = SpectralGate()
 
@@ -316,7 +299,7 @@ def run_ground_truth_scenario_eval() -> None:
 
     import soundfile as sf
 
-    print(f"{'Scenario':<22} | {'Beamforming':<14} | {'Wiener Filter':<15} | {'Hybrid Denoiser':<17} | {'RTF':<8}")
+    print(f"{'Scenario':<22} | {'Beamforming':<14} | {'Wiener Filter':<15} | {'DuoFilter':<17} | {'RTF':<8}")
     print("-" * 90)
 
     tot_err_raw, tot_err_wiener, tot_err_cont, tot_words = 0, 0, 0, 0
