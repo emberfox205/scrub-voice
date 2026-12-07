@@ -110,12 +110,12 @@ def _save_chart(summary: Dict[str, Any], png_path: Path) -> None:
     ecapa_v = np.array([r[2]["ecapa"]["mean"] for r in rows])
     totals = vad_v + loc_v + beam_v + ecapa_v
 
-    fig, ax = plt.subplots(figsize=(10.0, max(3.6, 1.3 * len(rows) + 1.2)), dpi=250)
+    fig, ax = plt.subplots(figsize=(10.5, max(4.2, 1.35 * len(rows) + 1.4)), dpi=300)
     fig.patch.set_facecolor("white")
     ax.set_facecolor("white")
 
     y = np.arange(len(labels))
-    h = 0.52
+    h = 0.50
     ax.barh(y, vad_v, height=h, color="#93c5fd", edgecolor="#2563eb", lw=1.6, label="Silero VAD")
     ax.barh(y, loc_v, left=vad_v, height=h, color="#fcd34d", edgecolor="#d97706", lw=1.6, label="SRP-CLEAN")
     ax.barh(y, beam_v, left=vad_v + loc_v, height=h, color="#6ee7b7", edgecolor="#059669", lw=1.6, label="DAS + Wiener")
@@ -124,24 +124,27 @@ def _save_chart(summary: Dict[str, Any], png_path: Path) -> None:
     for yi, tot, (_, _, b) in zip(y, totals, rows):
         n = b["total"]["count"]
         p95 = b["total"]["p95"]
-        ax.text(tot + 8, yi, f"{tot:.1f} ms (p95: {p95:.1f} ms, n={n})",
-                va="center", ha="left", fontsize=11.5, fontweight="bold", color="#0f172a")
+        ax.text(tot + 10, yi, f"{tot:.1f} ms\n(p95: {p95:.1f} ms, n={n})",
+                va="center", ha="left", fontsize=11.5, fontweight="bold", color="#0f172a", linespacing=1.25)
 
-    ax.axvline(500.0, color="#dc2626", linestyle="--", lw=2.5, zorder=5)
-    ax.text(508, len(rows) - 0.35, "500 ms\nBudget", color="#dc2626", fontsize=11, fontweight="bold", va="top")
+    ax.axvline(500.0, color="#dc2626", linestyle="--", lw=2.6, zorder=5)
+    ax.text(508, len(rows) - 0.58, "500 ms\nReal-Time\nBudget", color="#dc2626",
+            fontsize=11.5, fontweight="bold", va="center", ha="left")
 
     ax.set_yticks(y)
-    ax.set_yticklabels(labels, fontsize=12, fontweight="bold", color="#0f172a")
-    ax.set_xlim(0, max(620.0, float(np.max(totals)) + 190.0))
-    ax.set_xlabel("Mean Stage Latency per 0.5s Audio Chunk [ms]", fontsize=12, fontweight="bold")
-    ax.set_title("Live 4-Gate DSP Latency Diagnostic", fontsize=15, fontweight="bold", pad=28)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.48, 1.15), ncol=4, fontsize=11, frameon=False)
+    ax.set_yticklabels(labels, fontsize=12.5, fontweight="bold", color="#0f172a")
+    ax.set_xlim(0, max(640.0, float(np.max(totals)) + 230.0))
+    ax.set_ylim(-0.55, len(rows) - 0.35)
+    ax.set_xlabel("Mean Stage Latency per 0.5s Audio Chunk [ms]", fontsize=12.5, fontweight="bold", labelpad=8)
+    ax.set_title("Live 4-Gate DSP Latency Diagnostic (Raspberry Pi 4)",
+                 fontsize=15.5, fontweight="bold", pad=38)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.48, 1.14), ncol=4, fontsize=11.5, frameon=False)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     ax.grid(axis="x", linestyle=":", alpha=0.55)
 
     plt.tight_layout()
-    plt.savefig(png_path, dpi=250, bbox_inches="tight", facecolor="white")
+    plt.savefig(png_path, dpi=300, bbox_inches="tight", facecolor="white")
     plt.close(fig)
 
 

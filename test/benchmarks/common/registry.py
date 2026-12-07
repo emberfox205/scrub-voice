@@ -296,20 +296,26 @@ class Registry:
             if name == "repo_beamformer":
                 if name in self.plugins:
                     return PluginBeamformer(self._plugin(name))
-                # Automatic fallback to repo DASBeamformer + SRP-PHAT
+                # Automatic fallback to repo DASBeamformer + SRPLocalizer
                 try:
                     from src.dsp.source.beamformer import DASBeamformer
-                    from src.dsp.source.localizer import SRPPHATLocalizer
+                    from src.dsp.source.circuit_framing_config import AudioFramingConfig, CircularMicrophoneArray
+                    from src.dsp.source.localizer import SRPLocalizer
 
                     class BuiltinDASAdapter:
                         def __init__(self, mic_xy: np.ndarray, sr: int):
-                            self.localizer = SRPPHATLocalizer(sample_rate=sr)
-                            self.beamformer = DASBeamformer(sample_rate=sr)
+                            geometry = CircularMicrophoneArray()
+                            framing = AudioFramingConfig(sample_rate=sr)
+                            self.localizer = SRPLocalizer(geometry=geometry, framing=framing, max_sources=3)
+                            self.beamformer = DASBeamformer(geometry=geometry, framing=framing)
 
                         def process(self, x: np.ndarray, sr: int = 16000):
-                            az = self.localizer.estimate_angle(x)
-                            y = self.beamformer.process(x, target_angle_deg=az)
-                            return y, az
+                            angles, _ = self.localizer.localize(x)
+                            az = float(angles[0]) if angles else 0.0
+                            y = self.beamformer.beamform(x, target_angles=az)
+                            if isinstance(y, list):
+                                y = y[0]
+                            return y, (angles[0] if angles else None)
 
                     return BuiltinDASAdapter(self.mic_xy, a.sr)
                 except Exception:

@@ -38,6 +38,7 @@ if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from src.dsp.source.beamformer import DASBeamformer
+from src.dsp.source.circuit_framing_config import AudioFramingConfig, CircularMicrophoneArray
 from src.dsp.source.localizer import SRPLocalizer
 from src.dsp.source.vad import SileroVAD
 try:
@@ -105,8 +106,10 @@ def process_and_dump_stages(
     # 3. Stage 2: SRP-PHAT Localization & DAS Beamforming
     detected_angle = 0.0
     if multichannel is not None and multichannel.shape[0] >= 4:
+        geometry = CircularMicrophoneArray(radius=0.04625)
+        framing = AudioFramingConfig(sample_rate=sr)
         print("[*] Running SRP-PHAT Acoustic Localizer...")
-        localizer = SRPLocalizer(sample_rate=sr, radius=0.04625)
+        localizer = SRPLocalizer(geometry=geometry, framing=framing)
         # Take a 1-second segment for localization
         loc_chunk = multichannel[:, : min(multichannel.shape[1], sr)]
         angles, conf = localizer.localize(loc_chunk)
@@ -114,7 +117,7 @@ def process_and_dump_stages(
         print(f"    -> Estimated Speaker Angle of Arrival (DOA): {detected_angle:.1f}°")
 
         print("[*] Running Delay-and-Sum (DAS) Spatial Beamformer...")
-        beamformer = DASBeamformer(sample_rate=sr, radius=0.04625)
+        beamformer = DASBeamformer(geometry=geometry, framing=framing)
         beamformed = beamformer.beamform(multichannel, target_angles=detected_angle)
         if isinstance(beamformed, list):
             beamformed = beamformed[0]

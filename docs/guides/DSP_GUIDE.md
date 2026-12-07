@@ -12,6 +12,7 @@ The pipeline ingests raw multi-channel audio from hardware, filters acoustic art
 | :--- | :--- |
 | **Run DSP Unit Tests** | `pytest src/dsp/test/test_localizer.py src/dsp/test/test_beamformer.py src/dsp/test/test_audio_streamer.py -v` |
 | **Run Biometric & Enrollment Tests** | `pytest src/dsp/test/unittest_speaker_verifier.py src/dsp/test/unittest_enroll_doctor.py -v` |
+| **Run Live / Offline DSP A/B Benchmark** | `python3 src/dsp/test/live_dsp_ab_benchmark.py --live-seconds 20 --target-angles 60 --with-duofilter` |
 | **Run Visual Diagnostic Dashboard** | `python src/dsp/test/plot_spatial_spectrum.py` |
 | **Run Standalone TSE Pipeline (Pi 4)** | `python src/dsp/source/run_pipeline.py` |
 | **Run ZeroMQ Supervisor DSP Daemon** | `python -m src.dsp.run_dsp` |
@@ -161,6 +162,7 @@ src/dsp/
     ├── unittest_enroll_doctor.py     # Tests for profile loading, saving & duration checks
     ├── test_phat_vs_clean.py         # Comparative benchmark between SRP-PHAT and SRP-CLEAN
     ├── live_beamformer_integration.py# Live hardware beamforming integration test
+    ├── live_latency_diagnostic.py    # Live 4-gate Pi 4 latency diagnostic & chart generator
     ├── live_streamer_vad.py          # Live ALSA streamer + Silero VAD check
     ├── live_vad_hardware.py          # Live hardware VAD threshold test
     └── live_vad_localizer.py         # Live VAD + SRP-CLEAN localization diagnostic
@@ -210,20 +212,21 @@ pytest src/dsp/test/unittest_speaker_verifier.py src/dsp/test/unittest_enroll_do
 The following architectural and algorithmic issues remain open in the traditional DSP / TSE pipeline (`src/dsp/source/` and `src/dsp/run_dsp.py`) and are tracked for future sprints:
 
 1. **Supervisor Integration Mismatch (`src/dsp/run_dsp.py`):**
-   * **Broken Constructor Signature:** `run_dsp.py` still instantiates `SRPLocalizer(sample_rate=..., radius=...)` and `DASBeamformer(sample_rate=..., radius=...)`. Because `localizer.py` and `beamformer.py` were refactored to accept `(geometry=CircularMicrophoneArray(), framing=AudioFramingConfig())`, `run_dsp.py` raises a `TypeError` when `use_spatial=True`.
+   * **Constructor Signatures Fixed:** Updated all 6 stale `SRPLocalizer(...)` and `DASBeamformer(...)` callers (including `run_dsp.py`) to pass `CircularMicrophoneArray()` and `AudioFramingConfig()`.
    * **Missing TSE Integration in Production Daemon:** `SpeakerVerifier` (Gate 4), `DoctorEnroller`, and multi-target `beamform` are only wired into the standalone `source/run_pipeline.py`. The ZeroMQ daemon `run_dsp.py` still steers only `detected_angles[0]` without speaker verification.
 
 2. **SRP-CLEAN Localization (`source/localizer.py`):**
-   * **No $180^\circ$ Front-Back Mirror Guard:** Planar circular arrays exhibit symmetric $180^\circ$ diametric ambiguity. The collision guard only rejects candidates within `tolerance_deg` ($15^\circ$) of an already detected angle, leaving diametric mirror lobes ($\theta \pm 180^\circ$) unguarded in subsequent deflation passes.
-   * **Free-Field Subtraction Assumption:** STFT spatial nulling subtracts `beam * np.conj(steer_dom)` assuming unit-gain plane-wave propagation, leaving residual sidelobes under heavy room reverberation or capsule gain mismatch.
-   * **Equal PHAT Weighting on Quiet STFT Frames:** `_srp_from_stft` applies PHAT normalization (`X / (|X| + 1e-12)`) per frame before summing, giving silent micro-pauses inside a `0.5 s` chunk equal weight to active speech frames.
+   * **Conditional Multi-Lag $180^\circ$ Front-Back Mirror Guard (Implemented):** Opposite candidates (`|circ_dist - 180°| < tolerance_deg`) are evaluated bidirectionally across frame lags `0..2` (`0–32 ms`) using energy-weighted spectral coherence (`coherence_threshold = 0.50`), with total deflation iterations hard-capped at `max_sources + 1` to protect the Pi 4 latency budget.
+   * **Empirical RTF Spatial Deflation (Implemented):** Replaced fixed unit-gain `np.conj(steer_dom)` subtraction with least-squares empirical Relative Transfer Function projection ($\hat{h}_{m,f} = \sum_t X_{t,m,f} b_{t,f}^* / \sum_t |b_{t,f}|^2$, with plane-wave fallback below `4` STFT frames), suppressing residual sidelobes under capsule gain mismatch and multipath reverberation.
+   * **P90 Energy-Weighted SRP-PHAT (Implemented):** `_srp_from_stft` now weights each STFT frame by `np.clip(frame_rms / P90, 0, 1) ** 1.5` divided by total active frame weight, preventing silent micro-pauses from swamping short commands while resisting single-frame impulsive clanks and preserving moderate-level secondary speakers.
    * **Unbounded Default `max_sources`:** Defaults to `num_mics - 1` ($5$) unless capped by the caller, which can overload downstream beamforming and ECAPA verification under multi-reflection noise.
+   * **Empirical Thresholds:** Heuristic stopping floors (`par_threshold`, `+0.15`, `0.25 * pass1_max`, `0.35`, `coherence_threshold`) are tracked for calibration in [EMPIRICAL_THRESHOLDS_REGISTER.md](./EMPIRICAL_THRESHOLDS_REGISTER.md).
 
 3. **DAS Beamformer & Soft Wiener (`source/beamformer.py`):**
-   * **Single-Speaker ($K = 1$) Wiener Bypass:** Soft Wiener masking is skipped whenever `num_targets == 1`. In diffuse OR noise (e.g., HVAC, suction), pure DAS on a $46.25\text{ mm}$ array yields limited spatial noise reduction ($\approx 1\text{--}3\text{ dB}$).
-   * **No Inter-Chunk Gain Smoothing:** `wiener_gain` is computed independently per `0.5 s` chunk, which can produce abrupt level or timbre shifts when the tracked speaker count switches between $1$ and $2+$.
+   * **Single-Speaker ($K = 1$) Diffuse Post-Filter (Implemented):** Added `_compute_single_target_gain()` estimating incoherent diffuse noise from `(M / (M - 1)) * (P_in - P_DAS)` with a frequency-tapered curve (`single_alpha = 1.0` up to `2500 Hz`, cosine taper to `single_alpha_high = 0.25` by `4000 Hz`), maintaining `> 3 dB` broadband diffuse attenuation while preserving `> 0.99` correlation on high-frequency consonants even under `10°` DOA offset.
+   * **Inter-Chunk Gain Smoothing (Implemented):** Added stateful frame-by-frame EMA smoothing (`_smooth_gains()`, `gain_smoothing_alpha = 0.30`, with `reset_state()` and per-chunk eviction of departed angles) matched by azimuth track within `15°` so `K = 1 <-> 2+` switches remain smooth across `0.5 s` seams without stale cache leakage.
 
 4. **ECAPA-TDNN Verification & Runner (`source/speaker_verifier.py`, `source/run_pipeline.py`):**
    * **Tumbling-Window Drops & Decision Latency:** `run_pipeline.py` buffers non-overlapping `1.5 s` tumbling windows (`3` chunks at `0.5 s`). Short commands or utterances interrupted when track TTL (`MAX_TTL_FRAMES = 4`) expires before reaching 3 chunks are discarded unverified, and valid utterances wait up to `1.5 s` for verification.
-   * **Unthrottled Multi-Stream Verification Spikes:** If multiple tracked angles complete their `1.5 s` buffer on the same frame, running ECAPA-TDNN ($\approx 118\text{ ms}$ each on Pi 4) back-to-back can exceed the `500 ms` frame budget and trigger ALSA XRUNs.
+   * **2-Stream Verification Buffer Overflow (`> 500 ms` ALSA XRUN):** When 2 tracked streams complete their `1.5 s` buffer on the same frame alongside 3-source SRP-CLEAN (`233.1 ms`), running 2 sequential ECAPA-TDNN checks (`221.9 ms`) pushes frame latency to **`513.5 ms > 500 ms`**, overflowing the ALSA `arecord` ring buffer (`EOFError`). In `live_latency_diagnostic.py`, staggering verification to `--max-ecapa-per-frame 1` eliminates the overflow (`0 / 60` deadline misses; `336.8 ms` mean, `397.9 ms` p95 on Pi 4), though `run_pipeline.py` does not yet enforce this cap or run ECAPA asynchronously.
    * **Unbounded Memory Buffering in `run_pipeline.py`:** `raw_recording` and `doctor_recording` accumulate audio in RAM indefinitely until `Ctrl+C` (long sessions require bounded/RAM-staged flushing).

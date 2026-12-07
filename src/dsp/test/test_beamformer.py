@@ -225,5 +225,94 @@ def test_wiener_mask_actually_attenuates_interferer(bf):
             assert s.dtype == np.float32
             assert not np.isnan(s).any() 
 
+
+# ============================================================
+# 6. Single-Target (K=1) Diffuse Post-Filter & Gain Smoothing
+# ============================================================
+def test_single_target_diffuse_noise_suppression(bf):
+    """Single-speaker K=1 Soft Wiener must attenuate diffuse noise beyond pure DAS."""
+    n = 8000
+    sr = bf.framing.sample_rate
+    rng = np.random.default_rng(42)
+    freqs = np.fft.rfftfreq(n, 1.0 / sr)
+    diffuse = np.zeros((bf.geometry.num_mics, n), dtype=np.float64)
+    for ang in range(0, 360, 10):
+        spec = np.fft.rfft(rng.standard_normal(n))
+        ar = np.deg2rad(ang)
+        for m in range(bf.geometry.num_mics):
+            tau = -(bf.geometry.radius / bf.geometry.speed_of_sound) * np.cos(
+                ar - bf.geometry.mic_angles_rad[m]
+            )
+            diffuse[m] += np.fft.irfft(spec * np.exp(-1j * 2 * np.pi * freqs * tau), n=n)
+    diffuse = (diffuse / (np.std(diffuse) + 1e-12) * 0.2).astype(np.float32)
+
+    das_only = bf.beamform(diffuse, target_angles=60.0, apply_wiener_mask=False)
+    bf.reset_state()
+    wiener_k1 = bf.beamform(diffuse, target_angles=60.0, apply_wiener_mask=True)
+
+    das_energy = float(np.mean(das_only[512:-512] ** 2))
+    wiener_energy = float(np.mean(wiener_k1[512:-512] ** 2))
+    assert wiener_energy <= das_energy / 2.0, (
+        f"Expected >3 dB diffuse reduction for K=1 Wiener, got "
+        f"{10 * np.log10((das_energy + 1e-12) / (wiener_energy + 1e-12)):.2f} dB"
+    )
+
+
+def test_inter_chunk_gain_smoothing_and_reset():
+    """EMA gain smoothing softens abrupt transitions when switching K=1 -> K=2."""
+    bf_smooth = DASBeamformer(gain_smoothing_alpha=0.30)
+    bf_unsmoothed = DASBeamformer(gain_smoothing_alpha=1.0)
+
+    spk1, _ = make_simulated_source(bf_smooth, angle_deg=60.0)
+    spk2, _ = make_simulated_source(bf_smooth, angle_deg=180.0)
+    mixed = spk1 + 2.0 * spk2
+
+    # Warm chunk state at K=1 (on-axis target, gain ~ 1.0)
+    bf_smooth.beamform(spk1, target_angles=60.0)
+    bf_unsmoothed.beamform(spk1, target_angles=60.0)
+    assert len(bf_smooth._prev_gains) == 1
+
+    # Next chunk jumps to K=2 with strong interferer: boundary RMS in first 128 samples
+    # should taper gradually rather than dropping abruptly at frame 0.
+    seam_smooth = bf_smooth.beamform(mixed, target_angles=[60.0, 180.0])[0][:128]
+    seam_raw = bf_unsmoothed.beamform(mixed, target_angles=[60.0, 180.0])[0][:128]
+    assert np.sqrt(np.mean(seam_smooth ** 2)) > np.sqrt(np.mean(seam_raw ** 2))
+
+    bf_smooth.reset_state()
+    assert bf_smooth._prev_gains == {}
+
+
+def test_single_target_high_freq_taper_preserves_off_axis_consonants(bf):
+    """High-frequency alpha taper preserves broadband speech under a 10 deg DOA offset."""
+    n = 8000
+    sr = bf.framing.sample_rate
+    rng = np.random.default_rng(7)
+    freqs = np.fft.rfftfreq(n, 1.0 / sr)
+    spec = np.fft.rfft(rng.standard_normal(n))
+    spec[(freqs < 300.0) | (freqs > 7000.0)] = 0.0
+    ar = np.deg2rad(70.0)
+    sp_70 = np.zeros((bf.geometry.num_mics, n), dtype=np.float64)
+    for m in range(bf.geometry.num_mics):
+        tau = -(bf.geometry.radius / bf.geometry.speed_of_sound) * np.cos(
+            ar - bf.geometry.mic_angles_rad[m]
+        )
+        sp_70[m] = np.fft.irfft(spec * np.exp(-1j * 2 * np.pi * freqs * tau), n=n)
+    sp_70 = (sp_70 / (np.std(sp_70) + 1e-12) * 0.2).astype(np.float32)
+
+    das_ref = bf.beamform(sp_70, target_angles=60.0, apply_wiener_mask=False)
+    bf.reset_state()
+    tapered_k1 = bf.beamform(sp_70, target_angles=60.0, apply_wiener_mask=True)
+    corr = float(np.corrcoef(das_ref[1000:7000], tapered_k1[1000:7000])[0, 1])
+    assert corr > 0.99, f"High-frequency consonant distortion under 10° offset: corr={corr:.4f}"
+
+
+def test_stale_gain_tracks_pruned_across_chunks(bf):
+    """Departed target angles must be evicted from _prev_gains after vanishing."""
+    chunk = np.random.randn(6, 8000).astype(np.float32)
+    bf.beamform(chunk, target_angles=[60.0, 180.0])
+    assert set(bf._prev_gains.keys()) == {60.0, 180.0}
+    bf.beamform(chunk, target_angles=60.0)
+    assert set(bf._prev_gains.keys()) == {60.0}
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])

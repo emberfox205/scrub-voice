@@ -25,6 +25,7 @@ from source.audio_streamer import AudioStreamer
 from source.vad import SileroVAD
 from source.localizer import SRPLocalizer
 from source.beamformer import DASBeamformer
+from source.circuit_framing_config import CircularMicrophoneArray, AudioFramingConfig
 
 # 3. Hardware & Pipeline Constants
 DEVICE = "plughw:seeed8micvoicec,0"  # ReSpeaker 6-mic ALSA device name on Pi
@@ -47,15 +48,18 @@ def initialize_system():
     _ = vad.is_speech_active(dummy_chunk)
     print("   ✓ Silero VAD ready & warmed up.")
 
+    geometry = CircularMicrophoneArray(radius=0.04625)
+    framing = AudioFramingConfig(sample_rate=SAMPLE_RATE)
+
     # 2. Gate 2: SRP Localizer
     print("⏳ [2/3] Initializing SRP Localizer (Gate 2)...")
-    localizer = SRPLocalizer(sample_rate=SAMPLE_RATE, radius=0.04625, par_threshold=1.15)
+    localizer = SRPLocalizer(geometry=geometry, framing=framing, par_threshold=1.15)
     _ = localizer.localize(dummy_chunk)
     print("   ✓ SRP Localizer ready (steering phases precomputed).")
 
     # 3. Module DAS Beamformer
     print("⏳ [3/3] Initializing DAS Beamformer (Module 3)...")
-    beamformer = DASBeamformer(sample_rate=SAMPLE_RATE, radius=0.04625)
+    beamformer = DASBeamformer(geometry=geometry, framing=framing)
     _ = beamformer.beamform(dummy_chunk, target_angles=0.0)
     print("   ✓ DAS Beamformer ready (360° weights precomputed).")
 

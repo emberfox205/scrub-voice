@@ -43,6 +43,7 @@ except ImportError:
 from src.dsp.denoise.stateful_onnx.duofilter_streaming_denoiser import DuoFilterStreamingDenoiser
 from dsp.source.audio_streamer import AudioStreamer
 from dsp.source.beamformer import DASBeamformer
+from dsp.source.circuit_framing_config import AudioFramingConfig, CircularMicrophoneArray
 from dsp.source.localizer import SRPLocalizer
 from dsp.source.vad import SileroVAD
 
@@ -110,9 +111,11 @@ def run_dsp_service(
     localizer = None
     beamformer = None
     if use_spatial:
-        localizer = SRPLocalizer(sample_rate=SAMPLE_RATE, radius=0.04625, par_threshold=1.15)
+        geometry = CircularMicrophoneArray(radius=0.04625)
+        framing = AudioFramingConfig(sample_rate=SAMPLE_RATE)
+        localizer = SRPLocalizer(geometry=geometry, framing=framing, par_threshold=1.15, max_sources=3)
         _ = localizer.localize(dummy_multichannel)
-        beamformer = DASBeamformer(sample_rate=SAMPLE_RATE, radius=0.04625)
+        beamformer = DASBeamformer(geometry=geometry, framing=framing)
         _ = beamformer.beamform(dummy_multichannel, target_angles=0.0)
         logger.info("Spatial localizer and DAS beamformer initialized.")
 

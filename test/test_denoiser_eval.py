@@ -214,12 +214,17 @@ def beamform_audio(data: np.ndarray, sr: int) -> np.ndarray:
     if data.shape[0] > 6:
         data = data[:6, :]  # Keep first 6 channels of 8-channel array
 
-    localizer = SRPLocalizer(sample_rate=sr, radius=0.04625)
+    from src.dsp.source.circuit_framing_config import AudioFramingConfig, CircularMicrophoneArray
+
+    geometry = CircularMicrophoneArray(radius=0.04625)
+    framing = AudioFramingConfig(sample_rate=sr)
+
+    localizer = SRPLocalizer(geometry=geometry, framing=framing)
     loc_chunk = data[:, : min(data.shape[1], sr)]
     angles, _ = localizer.localize(loc_chunk)
     angle = float(angles[0]) if len(angles) > 0 else 0.0
 
-    beamformer = DASBeamformer(sample_rate=sr, radius=0.04625)
+    beamformer = DASBeamformer(geometry=geometry, framing=framing)
     beam = beamformer.beamform(data, target_angles=angle)
     if isinstance(beam, list):
         beam = beam[0]
