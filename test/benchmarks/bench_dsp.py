@@ -53,8 +53,14 @@ from test.benchmarks.common.stats import summarize
 from test.benchmarks.common.telemetry import ResourceSampler, hw_info
 
 
-def _apply_chunked(fn, x: np.ndarray, n: int):
-    """Run fn(chunk) over chunks; fn may return an array or (array, azimuth)."""
+def _apply_chunked(fn, x: np.ndarray, n: int, obj: Any = None):
+    """Run fn(chunk) over chunks; fn may return an array or (array, azimuth).
+
+    If obj exposes reset(), streaming_delay_samples, and flush(), resets before
+    streaming and compensates for the fixed causal streaming delay on output.
+    """
+    if obj is not None and hasattr(obj, "reset"):
+        obj.reset()
     outs, azs = [], []
     for c in chunk_iter(x, n):
         r = fn(c)
@@ -63,6 +69,12 @@ def _apply_chunked(fn, x: np.ndarray, n: int):
             if az is not None:
                 azs.append(az)
         outs.append(r)
+    delay = int(getattr(obj, "streaming_delay_samples", 0)) if obj is not None else 0
+    if delay > 0 and hasattr(obj, "flush"):
+        tail = obj.flush()
+        if len(tail) > 0:
+            outs.append(tail)
+        return np.concatenate(outs)[delay : delay + x.shape[-1]], azs
     return np.concatenate(outs)[: x.shape[-1]], azs
 
 
@@ -144,7 +156,7 @@ def bench_dsp(args, reg: Registry, items, mic_xy: np.ndarray, noise: NoiseSource
                 for name, dn in dns.items():
                     if dn is None:
                         continue
-                    y, _ = _apply_chunked(lambda c, d=dn: d.process(c, args.sr), mc[0], n)
+                    y, _ = _apply_chunked(lambda c, d=dn: d.process(c, args.sr), mc[0], n, obj=dn)
                     q = quality(clean, y, args.sr, args.stoi)
                     rows.append(
                         dict(

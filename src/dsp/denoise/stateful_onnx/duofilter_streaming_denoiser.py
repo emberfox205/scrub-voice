@@ -31,9 +31,10 @@ class DuoFilterStreamingDenoiser:
     Stateful streaming DuoFilter ONNX inference engine configured for 0.5s chunks (8,000 samples).
     Matches the system-wide chunk specification of scrub-voice (AudioStreamer, Silero VAD, DAS Beamformer).
 
-    By default, outputs the ONNX SM-DM model prediction directly (outputs[0] -> iSTFT) with
-    no external post-processing. Optional post-processing rails (continuous slope gain floor,
-    micro-dither, soft-knee SNR blend) can be enabled explicitly via constructor arguments.
+    By default, applies a 10 dB full-band attenuation floor (`atten_lim_db=10.0`) on top of the
+    ONNX SM-DM model prediction to preserve soft consonants for downstream Vosk ASR. Optional
+    post-processing rails (continuous slope gain floor, micro-dither, soft-knee SNR blend) can
+    be enabled explicitly via constructor arguments, or set `atten_lim_db=None` for raw output.
     """
 
     def __init__(
@@ -45,7 +46,7 @@ class DuoFilterStreamingDenoiser:
         win_length: int = 512,
         chunk_samples: int = 8000,  # 0.5s @ 16 kHz
         threads: int = 1,
-        atten_lim_db: Optional[float] = None,
+        atten_lim_db: Optional[float] = 10.0,
         split_band_hz: Optional[float] = None,
         continuous_slope: bool = False,
         f_low: float = 1000.0,
@@ -74,6 +75,10 @@ class DuoFilterStreamingDenoiser:
         self.hop_length = hop_length
         self.win_length = win_length
         self.chunk_samples = chunk_samples
+        self.n_overlap = self.n_fft - self.hop_length
+        if self.n_overlap < 0:
+            raise ValueError(f"n_fft ({n_fft}) must be >= hop_length ({hop_length})")
+        self.streaming_delay_samples = self.n_fft
 
         self.continuous_slope = continuous_slope
         self.f_low = f_low
@@ -141,6 +146,8 @@ class DuoFilterStreamingDenoiser:
 
         # Square-root Hann window satisfies COLA condition with 50% overlap
         self.window = torch.hann_window(self.win_length).pow(0.5)
+        self._window_np = self.window.cpu().numpy().astype(np.float32)
+        self._window_sq_np = self._window_np ** 2
 
         # Configure ONNX runtime session
         torch.set_num_threads(threads)
@@ -163,12 +170,23 @@ class DuoFilterStreamingDenoiser:
         self.reset_states()
 
     def reset_states(self) -> None:
-        """Reset internal streaming caches and SNR estimator to zeros."""
+        """Reset internal streaming caches, OLA buffers, and SNR estimator to zeros."""
         self.states: Dict[str, np.ndarray] = {
             name: np.zeros(shape, dtype=np.float32) for name, shape in self.cache_shapes.items()
         }
         self._pause_noise_rms: Optional[float] = None
         self.snr_blender.reset()
+
+        # Continuous STFT/iSTFT overlap-add streaming buffers.
+        # Invariant: (len(_in_buf) - n_overlap) + len(_out_buf) == hop_length
+        # Guarantees exact 1-to-1 len(out) == len(chunk) for arbitrary chunk sizes
+        # with fixed algorithmic latency of streaming_delay_samples (n_fft = 512 = 32 ms @ 16 kHz),
+        # while aligning Frame 0 ([n_overlap zeros, x[0:hop]]) with center=True STFT.
+        self._in_buf = np.zeros(self.n_overlap, dtype=np.float32)
+        self._ola_buf = np.zeros(self.n_overlap, dtype=np.float32)
+        self._ola_norm_buf = np.zeros(self.n_overlap, dtype=np.float32)
+        self._out_buf = np.zeros(self.hop_length, dtype=np.float32)
+        self._ref_buf = np.zeros(self.streaming_delay_samples, dtype=np.float32)
 
     def _run_stft_onnx(self, stft: torch.Tensor) -> torch.Tensor:
         """Run stateful ONNX inference and optional post-processing on STFT [1, 2, T, 257]."""
@@ -251,30 +269,16 @@ class DuoFilterStreamingDenoiser:
         ).astype(np.float32)
         return audio * sample_gains
 
-    def _post_istft(
+    def _apply_post_processing(
         self,
-        enh_stft_t: torch.Tensor,
-        target_len: int,
+        clean_out: np.ndarray,
         raw_ref: np.ndarray,
         is_speech: Optional[bool] = None,
     ) -> np.ndarray:
-        """Synthesize waveform from enhanced STFT and apply optional safety rails."""
-        enh_complex = torch.complex(
-            enh_stft_t[:, 0, :, :],
-            enh_stft_t[:, 1, :, :],
-        ).transpose(-1, -2)
-
-        enh_wav = torch.istft(
-            enh_complex,
-            n_fft=self.n_fft,
-            hop_length=self.hop_length,
-            win_length=self.win_length,
-            window=self.window,
-            center=True,
-            length=target_len,
-        )
-
-        clean_out = enh_wav.squeeze(0).cpu().numpy().astype(np.float32)
+        """Apply optional post-processing safety rails (SNR blend, pause gate, dither, clip)."""
+        target_len = len(clean_out)
+        if target_len == 0:
+            return clean_out.astype(np.float32)
 
         if self.enable_snr_blend:
             # Seed noise_power_est from quietest frames on cold start so single-chunk
@@ -308,13 +312,89 @@ class DuoFilterStreamingDenoiser:
 
         return np.clip(clean_out, -0.9999, 0.9999).astype(np.float32)
 
+    def _post_istft(
+        self,
+        enh_stft_t: torch.Tensor,
+        target_len: int,
+        raw_ref: np.ndarray,
+        is_speech: Optional[bool] = None,
+    ) -> np.ndarray:
+        """Synthesize full-signal waveform from enhanced STFT and apply optional safety rails."""
+        enh_complex = torch.complex(
+            enh_stft_t[:, 0, :, :],
+            enh_stft_t[:, 1, :, :],
+        ).transpose(-1, -2)
+
+        enh_wav = torch.istft(
+            enh_complex,
+            n_fft=self.n_fft,
+            hop_length=self.hop_length,
+            win_length=self.win_length,
+            window=self.window,
+            center=True,
+            length=target_len,
+        )
+
+        clean_out = enh_wav.squeeze(0).cpu().numpy().astype(np.float32)
+        return self._apply_post_processing(clean_out, raw_ref, is_speech=is_speech)
+
+    def _streaming_istft_ola(self, enh_stft_t: torch.Tensor) -> np.ndarray:
+        """
+        Synthesize time-domain frames from enhanced STFT [1, 2, T, n_bins] using
+        continuous overlap-add across calls. Returns T * hop_length ready samples
+        and updates _ola_buf / _ola_norm_buf with the trailing n_overlap samples.
+        """
+        n_frames = enh_stft_t.shape[2]
+        if n_frames == 0:
+            return np.zeros(0, dtype=np.float32)
+
+        enh_complex = torch.complex(
+            enh_stft_t[0, 0, :, :],
+            enh_stft_t[0, 1, :, :],
+        )  # [T, n_bins]
+        frames = (
+            torch.fft.irfft(enh_complex, n=self.n_fft, dim=-1) * self.window
+        ).cpu().numpy().astype(np.float32)  # [T, n_fft]
+
+        ready_len = n_frames * self.hop_length
+        ola_len = ready_len + self.n_overlap
+        ola = np.zeros(ola_len, dtype=np.float32)
+        ola_norm = np.zeros(ola_len, dtype=np.float32)
+
+        if self.n_overlap > 0:
+            ola[: self.n_overlap] = self._ola_buf
+            ola_norm[: self.n_overlap] = self._ola_norm_buf
+
+        hop = self.hop_length
+        n_fft = self.n_fft
+        win_sq = self._window_sq_np
+        for i in range(n_frames):
+            start = i * hop
+            end = start + n_fft
+            ola[start:end] += frames[i]
+            ola_norm[start:end] += win_sq
+
+        if self.n_overlap > 0:
+            self._ola_buf = ola[ready_len:].copy()
+            self._ola_norm_buf = ola_norm[ready_len:].copy()
+
+        ready = ola[:ready_len]
+        norm = ola_norm[:ready_len]
+        valid = norm > 1e-8
+        ready[valid] /= norm[valid]
+        return ready
+
     def enhance_chunk(
         self,
         chunk: np.ndarray,
         is_speech: Optional[bool] = None,
     ) -> np.ndarray:
         """
-        Enhance a single 0.5s audio chunk (8,000 samples @ 16 kHz).
+        Enhance a streaming audio chunk (e.g., 0.5s = 8,000 samples @ 16 kHz) using
+        continuous STFT/iSTFT overlap-add buffering across chunk boundaries.
+
+        Preserves exact 1-to-1 output length (len(out) == len(chunk)) with a fixed
+        algorithmic delay of self.streaming_delay_samples (512 samples = 32 ms @ 16 kHz).
         Directly drop-in compatible with run_dsp.py streaming loop.
         """
         if chunk.ndim > 1:
@@ -325,20 +405,47 @@ class DuoFilterStreamingDenoiser:
             return np.zeros(0, dtype=np.float32)
 
         raw_chunk = chunk.astype(np.float32)
-        wav_t = torch.from_numpy(raw_chunk).unsqueeze(0)
+        self._in_buf = np.concatenate((self._in_buf, raw_chunk))
+        self._ref_buf = np.concatenate((self._ref_buf, raw_chunk))
 
-        spec = torch.stft(
-            wav_t,
-            n_fft=self.n_fft,
-            hop_length=self.hop_length,
-            win_length=self.win_length,
-            window=self.window,
-            center=True,
-            return_complex=True,
+        if len(self._in_buf) >= self.n_fft:
+            n_frames = (len(self._in_buf) - self.n_fft) // self.hop_length + 1
+            frame_span = (n_frames - 1) * self.hop_length + self.n_fft
+            wav_t = torch.from_numpy(self._in_buf[:frame_span]).unsqueeze(0)
+
+            spec = torch.stft(
+                wav_t,
+                n_fft=self.n_fft,
+                hop_length=self.hop_length,
+                win_length=self.win_length,
+                window=self.window,
+                center=False,
+                return_complex=True,
+            )
+            stft = torch.stack([spec.real, spec.imag], dim=1).transpose(-1, -2)
+            enh_stft_t = self._run_stft_onnx(stft)
+            ready = self._streaming_istft_ola(enh_stft_t)
+
+            self._in_buf = self._in_buf[n_frames * self.hop_length :]
+            self._out_buf = np.concatenate((self._out_buf, ready))
+
+        clean_out = self._out_buf[:target_len].copy()
+        self._out_buf = self._out_buf[target_len:]
+
+        aligned_ref = self._ref_buf[:target_len].copy()
+        self._ref_buf = self._ref_buf[target_len:]
+
+        return self._apply_post_processing(clean_out, aligned_ref, is_speech=is_speech)
+
+    def flush(self, is_speech: Optional[bool] = None) -> np.ndarray:
+        """
+        Drain the remaining self.streaming_delay_samples (512 samples) buffered inside
+        the streaming OLA pipeline by feeding trailing zeros.
+        """
+        return self.enhance_chunk(
+            np.zeros(self.streaming_delay_samples, dtype=np.float32),
+            is_speech=is_speech,
         )
-        stft = torch.stack([spec.real, spec.imag], dim=1).transpose(-1, -2)
-        enh_stft_t = self._run_stft_onnx(stft)
-        return self._post_istft(enh_stft_t, target_len, raw_chunk, is_speech=is_speech)
 
     def enhance(self, audio: np.ndarray, sample_rate: Optional[int] = None) -> np.ndarray:
         """
@@ -433,8 +540,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--atten-lim-db",
         type=float,
-        default=None,
-        help="Optional attenuation limit in dB (default: None to use raw model output)",
+        default=10.0,
+        help="Optional attenuation limit in dB (default: 10.0 dB)",
     )
     parser.add_argument(
         "--split-band-hz",

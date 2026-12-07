@@ -85,7 +85,7 @@ def run_dsp_service(
     vad_threshold: float = 0.5,
     realtime: bool = True,
     loop: bool = False,
-    atten_lim_db: Optional[float] = None,
+    atten_lim_db: Optional[float] = 10.0,
     split_band_hz: Optional[float] = None,
     silence_hangover_sec: float = 1.5,
     continuous_slope: bool = False,
@@ -247,6 +247,8 @@ def run_dsp_service(
                             push.send_multipart([orjson.dumps({"type": "end"})])
                             in_speech = False
                             silence_chunks = 0
+                            if denoiser is not None and hasattr(denoiser, "reset_states"):
+                                denoiser.reset_states()
                             logger.info(
                                 f"Chunk #{chunk_index:04d} | VAD: SILENCE ({t_vad:.1f}ms) -> Sent END to ASR (silence >= {silence_hangover_sec:.1f}s)"
                             )
@@ -329,8 +331,8 @@ def main() -> None:
     parser.add_argument(
         "--atten-lim-db",
         type=float,
-        default=None,
-        help="Optional attenuation limit in dB (default: None to use raw model output)",
+        default=10.0,
+        help="Optional attenuation limit in dB (default: 10.0 dB)",
     )
     parser.add_argument(
         "--split-band-hz",

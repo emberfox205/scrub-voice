@@ -230,6 +230,46 @@ def beamform_audio(data: np.ndarray, sr: int) -> np.ndarray:
     return beam.astype(np.float32)
 
 
+def _run_denoiser(
+    denoiser: Any,
+    audio: np.ndarray,
+    sr: int = 16000,
+    chunk_samples: int = 8000,
+    streaming: bool = True,
+) -> Tuple[np.ndarray, float]:
+    """Run a denoiser in 0.5s streaming chunks (with OLA flush/alignment) or batch mode.
+
+    Returns (enhanced_audio, dsp_rtf).
+    """
+    duration = max(1e-4, len(audio) / float(sr))
+    t0 = time.perf_counter()
+    if streaming:
+        if hasattr(denoiser, "reset_states"):
+            denoiser.reset_states()
+        outs = []
+        for start in range(0, len(audio), chunk_samples):
+            chunk = audio[start : start + chunk_samples]
+            if hasattr(denoiser, "enhance_chunk"):
+                outs.append(denoiser.enhance_chunk(chunk))
+            elif hasattr(denoiser, "process"):
+                outs.append(denoiser.process(chunk, sr=sr))
+            else:
+                outs.append(denoiser.enhance(chunk))
+        delay = int(getattr(denoiser, "streaming_delay_samples", 0))
+        if delay > 0 and hasattr(denoiser, "flush"):
+            outs.append(denoiser.flush())
+            enhanced = np.concatenate(outs)[delay : delay + len(audio)]
+        else:
+            enhanced = np.concatenate(outs)[: len(audio)]
+    else:
+        if hasattr(denoiser, "enhance"):
+            enhanced = denoiser.enhance(audio)
+        else:
+            enhanced = denoiser.process(audio, sr=sr)
+    dsp_rtf = (time.perf_counter() - t0) / duration
+    return enhanced.astype(np.float32), dsp_rtf
+
+
 @dataclass
 class EvaluationResult:
     condition_name: str
@@ -241,6 +281,7 @@ class EvaluationResult:
     rtf: float
     preserved_keywords: List[str]
     missing_keywords: List[str]
+    dsp_rtf: float = 0.0
 
 
 class DenoiserBenchmarkRunner:
@@ -251,8 +292,10 @@ class DenoiserBenchmarkRunner:
         config_name: str = PRODUCTION_CONFIG,
         run_nlu: bool = True,
         pause_threshold: float = 0.8,
+        streaming: bool = True,
     ):
         self.pause_threshold = pause_threshold
+        self.streaming = streaming
         print("=" * 75)
         print("         SCRUB-VOICE DENOISER & ASR/NLU BENCHMARK SUITE")
         print("=" * 75)
@@ -284,8 +327,18 @@ class DenoiserBenchmarkRunner:
         self.denoiser_dialed_10db = DuoFilterStreamingDenoiser(atten_lim_db=10.0, split_band_hz=None)
         # Condition E: Split-Band Shield @ 10dB
         self.denoiser_shield_10db = DuoFilterStreamingDenoiser(atten_lim_db=10.0, split_band_hz=2500.0)
-        # Condition F: Default DuoFilterStreamingDenoiser (hybrid mode disabled)
+        # Condition F: Default DuoFilterStreamingDenoiser (OLA buffer, default atten_lim_db=10.0)
         self.denoiser_continuous_slope = DuoFilterStreamingDenoiser()
+        # Condition F2: 4-Pillar Continuous-Slope Hybrid Baseline (from ACOUSTIC_FRONTEND_BENCHMARK_REPORT.md)
+        self.denoiser_hybrid_ola = DuoFilterStreamingDenoiser(
+            continuous_slope=True,
+            f_low=1000.0,
+            f_high=3000.0,
+            atten_low_db=12.0,
+            atten_high_db=0.0,
+            enable_snr_blend=True,
+            dither_dbfs=-65.0,
+        )
         # Condition G: Classical Wiener Spectral Gating Baseline (Registry SpectralGate)
         self.wiener_filter = SpectralGate()
         print(" done.\n", flush=True)
@@ -296,6 +349,7 @@ class DenoiserBenchmarkRunner:
         reference_text: str,
         condition_name: str,
         expected_keywords: List[str],
+        dsp_rtf: float = 0.0,
     ) -> EvaluationResult:
         """Transcribes audio, segments into utterances, and evaluates ASR & NLU."""
         duration = len(audio_mono) / 16000.0
@@ -348,6 +402,7 @@ class DenoiserBenchmarkRunner:
             rtf=rtf,
             preserved_keywords=preserved,
             missing_keywords=missing,
+            dsp_rtf=dsp_rtf,
         )
 
     def process_file(
@@ -367,21 +422,27 @@ class DenoiserBenchmarkRunner:
         sys.stdout.flush()
 
         data, sr = sf.read(str(file_path), dtype="float32")
-        duration = (data.shape[0] if data.ndim == 1 else data.shape[1]) / sr
-        print(f"  Duration    : {duration:.2f}s | Channels: {data.shape[0] if data.ndim > 1 and data.shape[0] < data.shape[1] else (1 if data.ndim == 1 else data.shape[1])}")
+        num_samples = data.shape[0] if data.ndim == 1 else max(data.shape)
+        num_channels = 1 if data.ndim == 1 else min(data.shape)
+        duration = num_samples / sr
+        print(f"  Duration    : {duration:.2f}s | Channels: {num_channels}")
 
         # 1. Spatial Beamforming
         t0 = time.perf_counter()
         beamformed = beamform_audio(data, sr)
         t_beam = time.perf_counter() - t0
 
-        # 2. Generate Denoiser variants
-        clean_old_20db = self.denoiser_old_20db.enhance(beamformed)
-        clean_new_shield = self.denoiser_new_shield.enhance(beamformed)
-        clean_dialed_10db = self.denoiser_dialed_10db.enhance(beamformed)
-        clean_shield_10db = self.denoiser_shield_10db.enhance(beamformed)
-        clean_continuous_slope = self.denoiser_continuous_slope.enhance(beamformed)
-        clean_wiener = self.wiener_filter.process(beamformed, sr=16000)
+        # 2. Generate Denoiser variants (0.5s streaming chunks or batch)
+        mode_tag = "0.5s streaming" if self.streaming else "batch"
+        print(f"  DSP Mode    : {mode_tag}")
+        clean_old_20db, rtf_old_20db = _run_denoiser(self.denoiser_old_20db, beamformed, sr=16000, streaming=self.streaming)
+        clean_new_shield, rtf_new_shield = _run_denoiser(self.denoiser_new_shield, beamformed, sr=16000, streaming=self.streaming)
+        clean_dialed_10db, rtf_dialed_10db = _run_denoiser(self.denoiser_dialed_10db, beamformed, sr=16000, streaming=self.streaming)
+        clean_shield_10db, rtf_shield_10db = _run_denoiser(self.denoiser_shield_10db, beamformed, sr=16000, streaming=self.streaming)
+        clean_continuous_slope, rtf_duofilter = _run_denoiser(self.denoiser_continuous_slope, beamformed, sr=16000, streaming=self.streaming)
+        clean_hybrid_ola, rtf_hybrid_ola = _run_denoiser(self.denoiser_hybrid_ola, beamformed, sr=16000, streaming=self.streaming)
+        clean_wiener, rtf_wiener = _run_denoiser(self.wiener_filter, beamformed, sr=16000, streaming=self.streaming)
+        rtf_beam = t_beam / max(1e-4, duration)
 
         # Optionally export WAVs for acoustic listening
         if export_dir:
@@ -392,28 +453,30 @@ class DenoiserBenchmarkRunner:
             sf.write(str(export_dir / f"{stem}_3_new_shield_20db.wav"), clean_new_shield, 16000)
             sf.write(str(export_dir / f"{stem}_4_dialed_10db.wav"), clean_dialed_10db, 16000)
             sf.write(str(export_dir / f"{stem}_5_shield_10db.wav"), clean_shield_10db, 16000)
-            sf.write(str(export_dir / f"{stem}_6_continuous_slope.wav"), clean_continuous_slope, 16000)
-            sf.write(str(export_dir / f"{stem}_7_wiener.wav"), clean_wiener, 16000)
+            sf.write(str(export_dir / f"{stem}_6_duofilter_raw_ola.wav"), clean_continuous_slope, 16000)
+            sf.write(str(export_dir / f"{stem}_7_duofilter_hybrid_ola.wav"), clean_hybrid_ola, 16000)
+            sf.write(str(export_dir / f"{stem}_8_wiener.wav"), clean_wiener, 16000)
 
         # 3. Transcribe and evaluate each condition
         conditions = [
-            ("Beamforming + ASR", beamformed),
-            ("Wiener Filter + ASR", clean_wiener),
-            ("Beamforming + DuoFilter + ASR", clean_continuous_slope),
-            ("Denoised Shield + 10dB (Shield @ 2.5kHz, 10dB)", clean_shield_10db),
-            ("Denoised New (Consonant Shield @ 2.5kHz, 20dB)", clean_new_shield),
-            ("Denoised Old (Full-Band @ 20dB)", clean_old_20db),
+            ("Beamforming + ASR", beamformed, rtf_beam),
+            ("Beamforming + Wiener Filter + ASR", clean_wiener, rtf_beam + rtf_wiener),
+            ("Beamforming + DuoFilter Hybrid (Continuous Slope) + ASR", clean_hybrid_ola, rtf_beam + rtf_hybrid_ola),
+            ("Beamforming + DuoFilter (Raw OLA) + ASR", clean_continuous_slope, rtf_beam + rtf_duofilter),
+            ("Denoised Shield + 10dB (Shield @ 2.5kHz, 10dB)", clean_shield_10db, rtf_beam + rtf_shield_10db),
+            ("Denoised New (Consonant Shield @ 2.5kHz, 20dB)", clean_new_shield, rtf_beam + rtf_new_shield),
+            ("Denoised Old (Full-Band @ 20dB)", clean_old_20db, rtf_beam + rtf_old_20db),
         ]
 
         results = {}
-        for cond_name, audio in conditions:
-            res = self.evaluate_audio(audio, ground_truth, cond_name, expected_keywords)
+        for cond_name, audio, dsp_rtf in conditions:
+            res = self.evaluate_audio(audio, ground_truth, cond_name, expected_keywords, dsp_rtf=dsp_rtf)
             results[cond_name] = res
 
             status_mark = "✅" if res.wer < 0.20 else ("⚠️" if res.wer < 0.45 else "❌")
             print(f"\n  [{cond_name}]")
             print(f"    Transcript : \"{res.transcript}\"")
-            print(f"    Metrics    : WER: {res.wer:.1%} | Conf: {res.confidence:.1%} | RTF: {res.rtf:.3f} | {status_mark}")
+            print(f"    Metrics    : WER: {res.wer:.1%} | Conf: {res.confidence:.1%} | DSP RTF: {res.dsp_rtf:.3f} | ASR RTF: {res.rtf:.3f} | {status_mark}")
             if res.missing_keywords:
                 print(f"    Missing KW : {res.missing_keywords} (Consonant cut!)")
             
@@ -459,6 +522,25 @@ def print_comparison_markdown_table(all_results: Dict[str, Dict[str, EvaluationR
 
             print(f"| `{file_name}` | {short_cond} | \"{tr}\" | {wer_str} | {conf_str} | {consonant_status} | {intents_summary} |")
 
+    print("=" * 90)
+    print("                    AGGREGATE MACRO SUMMARY BY CONDITION")
+    print("=" * 90)
+    print("| Condition | Macro WER | Mean Conf | Mean DSP RTF | Mean ASR RTF | Missing KW Cases |")
+    print("| :--- | :---: | :---: | :---: | :---: | :---: |")
+    cond_order: List[str] = []
+    for cond_results in all_results.values():
+        for cname in cond_results:
+            if cname not in cond_order:
+                cond_order.append(cname)
+    for cname in cond_order:
+        vals = [cr[cname] for cr in all_results.values() if cname in cr]
+        macro_wer = float(np.mean([v.wer for v in vals]))
+        mean_conf = float(np.mean([v.confidence for v in vals]))
+        mean_dsp_rtf = float(np.mean([v.dsp_rtf for v in vals]))
+        mean_asr_rtf = float(np.mean([v.rtf for v in vals]))
+        miss_cases = sum(1 for v in vals if v.missing_keywords)
+        short_cond = cname.replace("Denoised ", "").replace("Non-Denoised ", "")
+        print(f"| {short_cond} | {macro_wer:.1%} | {mean_conf:.1%} | {mean_dsp_rtf:.3f} | {mean_asr_rtf:.3f} | {miss_cases}/{len(vals)} |")
     print("=" * 90 + "\n")
     sys.stdout.flush()
 
@@ -500,12 +582,26 @@ def main():
         default=None,
         help="Directory to save intermediate beamformed and denoised WAV files",
     )
+    parser.add_argument(
+        "--streaming",
+        dest="streaming",
+        action="store_true",
+        help="Run denoisers in production 0.5s streaming chunks with OLA flush/alignment (default)",
+    )
+    parser.add_argument(
+        "--batch",
+        dest="streaming",
+        action="store_false",
+        help="Run denoisers in whole-file batch mode instead of 0.5s streaming chunks",
+    )
+    parser.set_defaults(streaming=True)
     args = parser.parse_args()
 
     runner = DenoiserBenchmarkRunner(
         config_name=args.config,
         run_nlu=not args.no_nlu,
         pause_threshold=args.pause_threshold,
+        streaming=args.streaming,
     )
     all_results: Dict[str, Dict[str, EvaluationResult]] = {}
 

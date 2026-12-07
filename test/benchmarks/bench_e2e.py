@@ -148,6 +148,16 @@ def run_utterance(reg: Registry, var: Variant, nlu, rig, mc: np.ndarray, sr: int
         if az is not None:
             azs.append(az)
 
+    delay = int(getattr(dn, "streaming_delay_samples", 0))
+    t_flush = 0.0
+    if delay > 0 and hasattr(dn, "flush"):
+        t0 = pc()
+        tail = dn.flush()
+        if len(tail) > 0:
+            asr.accept(tail)
+            outs.append(tail)
+        t_flush = pc() - t0
+
     t0 = pc()
     text = asr.finalize()
     t_fin = pc() - t0
@@ -157,8 +167,11 @@ def run_utterance(reg: Registry, var: Variant, nlu, rig, mc: np.ndarray, sr: int
     t_nlu = pc() - t0
 
     t_ipc = rig.roundtrip({**env, "timestamp": time.time()}) if (rig and env.get("status") == "EXECUTE") else None
-    last_dsp = t_bf[-1] + t_dn[-1] + t_asr[-1]
+    last_dsp = t_bf[-1] + t_dn[-1] + t_asr[-1] + t_flush
     e2e = (last_dsp + t_fin + t_nlu) * 1000 + (t_ipc or 0.0) + hangover_ms
+
+    out_full = np.concatenate(outs)
+    aligned_out = out_full[delay : delay + mc.shape[1]] if delay > 0 else out_full[: mc.shape[1]]
 
     return dict(
         text=text,
@@ -171,8 +184,8 @@ def run_utterance(reg: Registry, var: Variant, nlu, rig, mc: np.ndarray, sr: int
         asr_final_ms=float(t_fin * 1000),
         nlu_ms=float(t_nlu * 1000),
         ipc_ms=t_ipc,
-        dsp_rtf=float((np.sum(t_bf) + np.sum(t_dn)) / (len(t_bf) * chunk_s)),
-        out=np.concatenate(outs)[: mc.shape[1]],
+        dsp_rtf=float((np.sum(t_bf) + np.sum(t_dn) + t_flush) / (len(t_bf) * chunk_s)),
+        out=aligned_out,
         az=float(np.median(azs)) if azs else None,
     )
 

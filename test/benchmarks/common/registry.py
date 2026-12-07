@@ -166,11 +166,20 @@ class PluginDenoiser:
     def __init__(self, obj: Any, name: str = "repo_denoiser"):
         self.o, self.name = obj, name
 
+    @property
+    def streaming_delay_samples(self) -> int:
+        return int(getattr(self.o, "streaming_delay_samples", 0))
+
     def reset(self):
         if hasattr(self.o, "reset_states"):
             self.o.reset_states()
         elif hasattr(self.o, "reset"):
             self.o.reset()
+
+    def flush(self) -> np.ndarray:
+        if hasattr(self.o, "flush"):
+            return np.asarray(self.o.flush(), np.float32).reshape(-1)
+        return np.zeros(0, dtype=np.float32)
 
     def process(self, x: np.ndarray, sr: int = 16000):
         if hasattr(self.o, "enhance_chunk") and len(x) == getattr(self.o, "chunk_samples", 8000):
