@@ -96,8 +96,9 @@ def make_variants(args, reg: Registry) -> List[Variant]:
 
     v = [
         Variant("ours", bf, dn, asr),
-        Variant("ablate_no_dsp", "ref_channel", "passthrough", asr),
         Variant("ablate_bf_only", bf, "passthrough", asr),
+        Variant("base_wiener", bf, "wiener_postfilter", asr),
+        Variant("ablate_no_dsp", "ref_channel", "passthrough", asr),
         Variant("ablate_dn_only", "ref_channel", dn, asr),
     ]
 
