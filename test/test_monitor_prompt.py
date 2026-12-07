@@ -57,7 +57,6 @@ if str(REPO_ROOT) not in sys.path:
 
 DEFAULT_SCHEMA_PATH = REPO_ROOT / "schemas" / "command_schema.json"
 DEFAULT_NLU_ADDR = os.getenv("SCRUB_NLU_ADDR", "ipc:///tmp/scrub_nlu.ipc")
-DEFAULT_PRIO_ADDR = os.getenv("SCRUB_NLU_PRIORITY_ADDR", "ipc:///tmp/scrub_nlu_priority.ipc")
 
 # Pre-load Schema
 with open(DEFAULT_SCHEMA_PATH, "rb") as f:
@@ -215,8 +214,9 @@ def parse_prompt(text: str) -> Optional[Dict[str, Any]]:
     TOOL_MAP = {
         "scalpel": "scalpel", "knife": "scalpel", "blade": "scalpel",
         "scissors": "scissors", "iris": "scissors", "metz": "scissors", "metzenbaum": "scissors",
-        "hemostat": "hemostat", "clamp": "hemostat", "snap": "hemostat",
-        "forceps": "forceps", "tweezers": "forceps", "pickups": "forceps",
+        "hemostat": "forceps", "clamp": "forceps", "snap": "forceps",
+        "forceps": "forceps", "pickups": "forceps",
+        "tweezers": "tweezers", "tweezer": "tweezers",
     }
     for alias, canonical in TOOL_MAP.items():
         if alias in clean and any(v in clean for v in ["pick", "hand", "pass", "give", "need"]):
@@ -273,36 +273,28 @@ def parse_prompt(text: str) -> Optional[Dict[str, Any]]:
 
 
 class MonitorPromptSender:
-    """Manages ZeroMQ PUSH connections to normal and priority orchestrator channels."""
+    """Manages ZeroMQ PUSH connection to the orchestrator NLU channel."""
 
-    def __init__(self, nlu_addr: str = DEFAULT_NLU_ADDR, prio_addr: str = DEFAULT_PRIO_ADDR):
+    def __init__(self, nlu_addr: str = DEFAULT_NLU_ADDR):
         self.context = zmq.Context()
-        self.normal_push = self.context.socket(zmq.PUSH)
-        self.normal_push.connect(nlu_addr)
+        self.nlu_push = self.context.socket(zmq.PUSH)
+        self.nlu_push.connect(nlu_addr)
 
-        self.prio_push = self.context.socket(zmq.PUSH)
-        self.prio_push.connect(prio_addr)
         print(f"[*] Connected to Monitor Service:")
-        print(f"    - Normal Channel   : {nlu_addr}")
-        print(f"    - Priority Channel : {prio_addr}")
+        print(f"    - NLU Channel      : {nlu_addr}")
 
     def send(self, payload: Dict[str, Any]) -> None:
-        """Pushes command payload to the appropriate ZeroMQ channel."""
+        """Pushes command payload to the orchestrator ZeroMQ channel."""
         raw_bytes = orjson.dumps(payload)
-        if payload.get("priority") == "HIGH":
-            self.prio_push.send(raw_bytes, zmq.NOBLOCK)
-            channel = "HIGH-PRIORITY CHANNEL"
-        else:
-            self.normal_push.send(raw_bytes, zmq.NOBLOCK)
-            channel = "NORMAL CHANNEL"
+        self.nlu_push.send(raw_bytes, zmq.NOBLOCK)
+        prio = payload.get("priority", "NORMAL")
 
-        print(f"\n[SENT via {channel}] -> ID: {payload['command_id']}")
+        print(f"\n[SENT prio={prio}] -> ID: {payload['command_id']}")
         print(json.dumps(payload, indent=2))
         print(">> View dashboard update at: http://localhost:8000\n")
 
     def close(self):
-        self.normal_push.close(linger=100)
-        self.prio_push.close(linger=100)
+        self.nlu_push.close(linger=100)
         self.context.term()
 
 
@@ -325,13 +317,14 @@ MENU_OPTIONS = [
     ("13", "Log Milestone (+ Clinical Note)", "record milestone: trocar insertion complete, note patient vitals stable"),
     # --- Robot Tool Handling & Gripper (TOOL_HANDLING) ---
     ("14", "Pick Scalpel", "hand me the scalpel"),
-    ("15", "Pick Hemostat Clamp", "pass the hemostat"),
+    ("15", "Pick Hemostat Clamp (Forceps)", "pass the hemostat"),
     ("16", "Pick Surgical Scissors", "give me the scissors"),
     ("17", "Pick Forceps", "pass the forceps"),
-    ("18", "Park Robotic Arm", "park arm"),
+    ("18", "Pick Tweezers", "pass the tweezers"),
+    ("19", "Park Robotic Arm", "park arm"),
     # --- Safety & Emergency Interlock (EMERGENCY - High Priority) ---
-    ("19", "HALT EMERGENCY (Lock Brakes)", "emergency stop immediately"),
-    ("20", "CLEAR EMERGENCY (+Z Evacuation)", "clear emergency"),
+    ("20", "HALT EMERGENCY (Lock Brakes)", "emergency stop immediately"),
+    ("21", "CLEAR EMERGENCY (+Z Evacuation)", "clear emergency"),
 ]
 
 
@@ -371,18 +364,22 @@ def run_preset(sender: MonitorPromptSender, preset_name: str) -> None:
     print(f"\n[+] Preset '{preset_name}' execution finished.")
 
 
-def interactive_loop(sender: MonitorPromptSender) -> None:
+def interactive_loop(sender: MonitorPromptSender, initial_mode: str = "TOOL_HANDLING") -> None:
     """Runs the interactive console prompt loop."""
+    current_mode = initial_mode
     print("\n" + "=" * 70)
     print("      SCRUB-VOICE STANDARDIZED MONITOR PROMPT INTERFACE")
     print("=" * 70)
-    print("  Make sure the monitor service is running:")
-    print("  uv run python src/orchestrator/run_monitor_service.py")
+    print("  Make sure the dispatcher and monitor services are running:")
+    print("  uv run python src/orchestrator/dispatcher.py")
+    print("  uv run python src/monitor/server.py --host 0.0.0.0 --port 8000")
     print("  Dashboard UI: http://localhost:8000")
+    print(f"  Current Operational Mode: {current_mode}")
     print("-" * 70)
     print("  Quick Menu Options:")
     for key, desc, phrase in MENU_OPTIONS:
         print(f"    [{key:>2}] {desc:<35} -> \"{phrase}\"")
+    print("    [ M] Switch Operational Mode (TOOL_HANDLING / CAMERA_LIGHT)")
     print("    [ p] Run 'routine' surgical workflow preset")
     print("    [ q] Quit")
     print("-" * 70)
@@ -391,7 +388,7 @@ def interactive_loop(sender: MonitorPromptSender) -> None:
 
     while True:
         try:
-            user_input = input("monitor-prompt > ").strip()
+            user_input = input(f"monitor-prompt [{current_mode}] > ").strip()
         except (KeyboardInterrupt, EOFError):
             print("\nExiting.")
             break
@@ -402,6 +399,11 @@ def interactive_loop(sender: MonitorPromptSender) -> None:
             break
         if user_input.lower() in ("p", "preset"):
             run_preset(sender, "routine")
+            continue
+        if user_input.lower() in ("m", "mode"):
+            target_mode = "CAMERA_LIGHT" if current_mode == "TOOL_HANDLING" else "TOOL_HANDLING"
+            current_mode = target_mode
+            print(f"[*] Operational mode switched to: {current_mode}")
             continue
 
         # Check menu numbers
@@ -441,8 +443,13 @@ Examples:
         """,
     )
     parser.add_argument("prompt", nargs="*", help="Optional free-text prompt to parse and send")
-    parser.add_argument("--addr", default=DEFAULT_NLU_ADDR, help="Normal NLU ZeroMQ address")
-    parser.add_argument("--priority-addr", default=DEFAULT_PRIO_ADDR, help="Priority NLU ZeroMQ address")
+    parser.add_argument("--addr", default=DEFAULT_NLU_ADDR, help="NLU ZeroMQ address")
+    parser.add_argument(
+        "--mode",
+        choices=["TOOL_HANDLING", "CAMERA_LIGHT"],
+        default="TOOL_HANDLING",
+        help="Active operational mode (default: TOOL_HANDLING)",
+    )
 
     # Direct Command Options
     cmd_group = parser.add_argument_group("Direct Command Arguments")
@@ -453,7 +460,7 @@ Examples:
     cmd_group.add_argument("--slice", type=int, metavar="INDEX", help="Direct slice jump (e.g. --slice 42)")
     cmd_group.add_argument("--next-slice", type=int, nargs="?", const=1, metavar="STEP", help="Advance slices (default step: 1)")
     cmd_group.add_argument("--prev-slice", type=int, nargs="?", const=1, metavar="STEP", help="Rewind slices (default step: 1)")
-    cmd_group.add_argument("--pick-tool", choices=["scalpel", "scissors", "hemostat", "forceps"], help="Pick surgical tool")
+    cmd_group.add_argument("--pick-tool", choices=["scalpel", "scissors", "forceps", "tweezers"], help="Pick surgical tool")
     cmd_group.add_argument("--park-arm", action="store_true", help="Park robot arm to standby")
     cmd_group.add_argument("--halt", action="store_true", help="Trigger EMERGENCY HALT (Priority HIGH)")
     cmd_group.add_argument("--clear", action="store_true", help="Clear emergency state (+Z ascent)")
@@ -462,9 +469,14 @@ Examples:
     cmd_group.add_argument("--preset", choices=["routine", "emergency", "all"], help="Execute automated sequence preset")
 
     args = parser.parse_args()
-    sender = MonitorPromptSender(nlu_addr=args.addr, prio_addr=args.priority_addr)
+    sender = MonitorPromptSender(nlu_addr=args.addr)
 
     try:
+        # Mode validation for tool handling commands
+        if args.mode != "TOOL_HANDLING" and (args.pick_tool or args.park_arm):
+            print(f"[-] Rejection: Robot is in {args.mode} mode; cannot execute tool handling without switching mode.")
+            return
+
         # 1. Preset sequences
         if args.preset:
             run_preset(sender, args.preset)
@@ -515,7 +527,7 @@ Examples:
         if payload:
             sender.send(payload)
         elif not any([args.preset, args.halt, args.clear, args.open_scan, args.close_scan, args.zoom_in, args.zoom_out, args.slice, args.next_slice, args.prev_slice, args.pick_tool, args.park_arm, args.log_event, args.prompt]):
-            interactive_loop(sender)
+            interactive_loop(sender, initial_mode=args.mode)
     finally:
         sender.close()
 

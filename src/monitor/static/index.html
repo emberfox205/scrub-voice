@@ -7,41 +7,54 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
   <title>SCRUB-VOICE SURGICAL MONITOR</title>
-  <link rel="stylesheet" href="/static/style.css?v=3.0">
+  <link rel="stylesheet" href="/static/style.css?v=4.0">
 </head>
 <body>
 
-  <!-- 1. Header Bar: Flat, 1px divider, IBM Carbon g100 style -->
-  <header class="header-bar">
-    <div class="header-left">
-      <span class="system-title">SCRUB-VOICE SURGICAL MONITOR</span>
-    </div>
-
-    <!-- Voice Command Status Bar -->
-    <div class="header-center voice-status-bar">
-      <div id="transcriptText" class="transcript-display">"Listening for surgical voice commands..."</div>
-      <div class="voice-metrics">
-        <span id="confidencePill" class="metric-badge">Confidence: 100%</span>
-        <span id="latencyPill" class="metric-badge">Latency: 0.0 ms</span>
-      </div>
+  <!-- 1. Carbon UI Shell Header (48px / 3rem) -->
+  <header class="cds-header">
+    <div class="cds-header-name">
+      <span class="cds-header-title">SCRUB-VOICE SURGICAL MONITOR</span>
     </div>
   </header>
 
-  <!-- 2. Main Workspace Layout: Flush edge-to-edge grid separated by 1px hairline dividers -->
+  <!-- 2. Dedicated Latest Voice Command Strip (Carbon layer-01, no nested boxes) -->
+  <section class="voice-command-strip" aria-label="Latest Voice Command">
+    <div class="voice-command-primary">
+      <span class="voice-kicker">Latest voice command</span>
+      <div id="transcriptText" class="voice-transcript">Listening for surgical voice commands...</div>
+    </div>
+
+    <div class="voice-command-metrics">
+      <div class="voice-metric-item">
+        <span class="metric-label">Intent</span>
+        <span id="voiceIntent" class="metric-value tabular-nums">--</span>
+      </div>
+      <div class="voice-metric-item">
+        <span class="metric-label">Confidence</span>
+        <span id="confidencePill" class="metric-value tabular-nums">100%</span>
+      </div>
+      <div class="voice-metric-item">
+        <span class="metric-label">Latency</span>
+        <span id="latencyPill" class="metric-value tabular-nums">0.0 ms</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. Main Condensed Grid Workspace -->
   <main class="main-layout">
     <div class="split-workspace">
 
-      <!-- Left Column: Diagnostic Imaging Viewport (OHIF Standard) -->
+      <!-- Left Column: Diagnostic Imaging Viewport (OHIF Pitch Black Canvas) -->
       <section class="viewport-panel" aria-label="Diagnostic Imaging Viewport">
         <div class="viewport-canvas-container">
           <canvas id="dicomCanvas"></canvas>
 
-          <!-- Fundamental OHIF HUD Overlays -->
           <div class="hud-corner top-left">
             <div>SCAN: <span id="hudScanType">STANDBY</span></div>
           </div>
           <div class="hud-corner top-right">
-            <div id="hudSliceRow">SLICE: <span id="statSlice">1</span> / <span id="statTotalSlices">100</span></div>
+            <div id="hudSliceRow">SLICE: <span id="statSlice">--</span> / <span id="statTotalSlices">--</span></div>
           </div>
           <div class="hud-corner bottom-left">
             <div>ZOOM: <span id="statZoom">1.00x</span></div>
@@ -52,120 +65,100 @@
         </div>
       </section>
 
-      <!-- Right Column: Camera Viewport + Subsystem Telemetry -->
+      <!-- Right Column: Cavity Camera + Compact Telemetry Filler -->
       <aside class="sidebar-column" aria-label="Camera and Subsystem Telemetry">
 
-        <!-- Surgical Cavity Camera Viewport: Clean empty viewport, centered text -->
         <section class="camera-panel" aria-label="Surgical Cavity Camera">
+          <div class="panel-header">
+            <span class="panel-title">Surgical Cavity Feed</span>
+          </div>
           <div class="camera-canvas-container">
             <div class="camera-feed-placeholder">
-              <div class="cam-center-text">NO ACTIVE OPTICAL FEED</div>
+              <div class="cam-center-text">No active optical feed</div>
             </div>
           </div>
         </section>
 
-        <!-- Dense Data Grid: Robot Subsystems Telemetry -->
+        <!-- Compact Filler Telemetry (Reduced Footprint) -->
         <section class="telemetry-panel" aria-label="Robot Subsystems Telemetry">
           <div class="panel-header">
-            <span class="panel-title">SUBSYSTEM TELEMETRY</span>
+            <span class="panel-title">Subsystem Status (Filler)</span>
           </div>
 
           <div class="telemetry-body">
-
-            <!-- Section 1: UR10e Robot Arm -->
-            <div class="subsystem-section">
-              <div class="section-title-row">
-                <span class="section-label">UR10e ROBOT ARM</span>
-                <span id="telemRobotStatus" class="status-tag standby">STANDBY / OFFLINE</span>
+            <div class="telemetry-group">
+              <div class="group-header">
+                <span class="group-title">UR10e Arm</span>
+                <span id="telemRobotStatus" class="status-indicator standby">
+                  <span class="status-dot" aria-hidden="true"></span>
+                  <span class="status-text">STANDBY / OFFLINE</span>
+                </span>
               </div>
-              <div class="data-table">
-                <div class="data-row">
-                  <span class="label">TCP POS</span>
-                  <span id="telemPose" class="data-val">X: 0.0 mm | Y: 0.0 mm | Z: 0.0 mm</span>
+              <div class="kv-list">
+                <div class="kv-row">
+                  <span class="kv-key">TCP Pos</span>
+                  <span id="telemPose" class="kv-val tabular-nums">X: 0.0 mm | Y: 0.0 mm | Z: 0.0 mm</span>
                 </div>
-                <div class="data-row">
-                  <span class="label">TCP ORI</span>
-                  <span id="telemOrientation" class="data-val">Rx: 0.0° | Ry: 0.0° | Rz: 0.0°</span>
+                <div class="kv-row">
+                  <span class="kv-key">TCP Ori</span>
+                  <span id="telemOrientation" class="kv-val tabular-nums">Rx: 0.0° | Ry: 0.0° | Rz: 0.0°</span>
                 </div>
-              </div>
-
-              <!-- Joint Angles J1-J6 Tabular Grid -->
-              <div class="joints-grid">
-                <div class="joint-cell">
-                  <div class="joint-info"><span class="j-id">J1 BASE</span><span id="j1Val" class="j-deg">0.0°</span></div>
-                  <div class="mini-bar"><div id="j1Bar" class="bar-fill" style="width: 50%;"></div></div>
-                </div>
-                <div class="joint-cell">
-                  <div class="joint-info"><span class="j-id">J2 SHLDR</span><span id="j2Val" class="j-deg">-90.0°</span></div>
-                  <div class="mini-bar"><div id="j2Bar" class="bar-fill" style="width: 25%;"></div></div>
-                </div>
-                <div class="joint-cell">
-                  <div class="joint-info"><span class="j-id">J3 ELBOW</span><span id="j3Val" class="j-deg">0.0°</span></div>
-                  <div class="mini-bar"><div id="j3Bar" class="bar-fill" style="width: 50%;"></div></div>
-                </div>
-                <div class="joint-cell">
-                  <div class="joint-info"><span class="j-id">J4 WRIST1</span><span id="j4Val" class="j-deg">-90.0°</span></div>
-                  <div class="mini-bar"><div id="j4Bar" class="bar-fill" style="width: 25%;"></div></div>
-                </div>
-                <div class="joint-cell">
-                  <div class="joint-info"><span class="j-id">J5 WRIST2</span><span id="j5Val" class="j-deg">0.0°</span></div>
-                  <div class="mini-bar"><div id="j5Bar" class="bar-fill" style="width: 50%;"></div></div>
-                </div>
-                <div class="joint-cell">
-                  <div class="joint-info"><span class="j-id">J6 WRIST3</span><span id="j6Val" class="j-deg">0.0°</span></div>
-                  <div class="mini-bar"><div id="j6Bar" class="bar-fill" style="width: 50%;"></div></div>
+                <div class="kv-row">
+                  <span class="kv-key">Joints J1–J6</span>
+                  <span class="kv-val tabular-nums">0° · -90° · 0° · -90° · 0° · 0°</span>
                 </div>
               </div>
             </div>
 
-            <!-- Section 2: RG-2 Gripper & Tools -->
-            <div class="subsystem-section">
-              <div class="section-title-row">
-                <span class="section-label">RG-2 GRIPPER & TOOLS</span>
-                <span id="telemGripperStatus" class="status-tag standby">STANDBY / OFFLINE</span>
+            <div class="telemetry-group">
+              <div class="group-header">
+                <span class="group-title">RG-2 Gripper</span>
+                <span id="telemGripperStatus" class="status-indicator standby">
+                  <span class="status-dot" aria-hidden="true"></span>
+                  <span class="status-text">STANDBY / OFFLINE</span>
+                </span>
               </div>
-              <div class="data-table">
-                <div class="data-row">
-                  <span class="label">ACTIVE TOOL</span>
-                  <span id="telemHeldTool" class="data-val tool-active">NONE / PARKED</span>
+              <div class="kv-list">
+                <div class="kv-row">
+                  <span class="kv-key">Active Tool</span>
+                  <span id="telemHeldTool" class="kv-val tool-active">NONE / PARKED</span>
                 </div>
-                <div class="data-row">
-                  <span class="label">GRIP FORCE</span>
+                <div class="kv-row">
+                  <span class="kv-key">Grip Force</span>
                   <div class="meter-val-wrap">
-                    <span id="telemGripperForce" class="data-val">0.0 N</span>
-                    <div class="threshold-meter"><div id="telemForceMeter" class="meter-fill" style="width: 0%;"></div></div>
+                    <span id="telemGripperForce" class="kv-val tabular-nums">0.0 N</span>
+                    <div class="threshold-meter"><div id="telemForceMeter" class="meter-fill"></div></div>
                   </div>
                 </div>
-                <div class="data-row">
-                  <span class="label">FINGER WIDTH</span>
+                <div class="kv-row">
+                  <span class="kv-key">Finger Width</span>
                   <div class="meter-val-wrap">
-                    <span id="telemGripperWidth" class="data-val">0.0 mm</span>
-                    <div class="threshold-meter"><div id="telemWidthMeter" class="meter-fill" style="width: 0%;"></div></div>
+                    <span id="telemGripperWidth" class="kv-val tabular-nums">0.0 mm</span>
+                    <div class="threshold-meter"><div id="telemWidthMeter" class="meter-fill"></div></div>
                   </div>
                 </div>
               </div>
             </div>
-
           </div>
         </section>
 
       </aside>
-
     </div>
 
-    <!-- 3. Bottom Section: EMR Voice Audit Log Terminal -->
+    <!-- 4. Bottom Section: EMR Voice Audit Log (Carbon DataTable sm: 32px rows & headers) -->
     <section class="audit-panel" aria-label="Intraoperative Voice Audit Log">
       <div class="panel-header">
-        <span class="panel-title">EMR VOICE AUDIT LOG TERMINAL</span>
+        <span class="panel-title">EMR Voice Audit Log</span>
+        <span id="auditCountLabel" class="panel-meta tabular-nums">0 events</span>
       </div>
       <div class="audit-table-container">
         <table class="audit-table">
           <thead>
             <tr>
-              <th class="col-time">TIMESTAMP</th>
-              <th class="col-trigger">COMMAND / TRIGGER</th>
-              <th class="col-intent">PARSED INTENT</th>
-              <th class="col-status">STATUS</th>
+              <th class="col-time">Timestamp</th>
+              <th class="col-trigger">Command / Trigger</th>
+              <th class="col-intent">Parsed Intent</th>
+              <th class="col-status">Status</th>
             </tr>
           </thead>
           <tbody id="auditLogTableBody">
@@ -176,9 +169,8 @@
         </table>
       </div>
     </section>
-
   </main>
 
-  <script src="/static/app.js?v=3.0"></script>
+  <script src="/static/app.js?v=4.0"></script>
 </body>
 </html>

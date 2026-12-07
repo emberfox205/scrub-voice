@@ -138,6 +138,7 @@ def run_dsp_service(
             )
             # Warmup denoiser
             _ = denoiser.enhance_chunk(dummy_multichannel[0])
+            denoiser.reset_states()
             logger.info(
                 f"Stateful DuoFilter ONNX denoiser initialized (continuous_slope={continuous_slope}, atten_low_db={atten_low_db} dB, dither={dither_dbfs} dBFS, snr_blend={enable_snr_blend})."
             )

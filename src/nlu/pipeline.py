@@ -88,7 +88,7 @@ def apply_safety_and_canonical_rules(raw_text: str, predicted_label: str, confid
     if any(k in text_lower for k in ["park arm", "standby robot", "retract arm", "dock arm"]):
         return "park_arm", 1.0
     if any(k in text_lower for k in ["hand", "pass", "give", "bring"]) and any(
-        t in text_lower for t in ["scalpel", "blade", "scissors", "clamp", "hemostat", "forceps", "tweezers"]
+        t in text_lower for t in ["scalpel", "blade", "scissors", "clamp", "hemostat", "forceps", "tweezers", "tweezer"]
     ):
         return "pick_tool", max(confidence, 0.95)
 

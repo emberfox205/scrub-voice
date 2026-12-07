@@ -12,9 +12,8 @@
 Measures:
 1. Transport latency & throughput: POSIX IPC, TCP loopback, and AF_UNIX socketpairs (256B, 4KB, 32KB).
 2. Dispatcher round-trip latency (PUSH NLU -> Dispatcher -> PUB Command Bus).
-3. Priority preemption: Emergency channel prioritization over backlogged normal commands.
-4. High-Water-Mark (HWM) burst load: Backpressure handling under queue saturation.
-5. Fuzzing / Malformed payload recovery: Deadlock immunity and error containment.
+3. High-Water-Mark (HWM) burst load: Backpressure handling under queue saturation.
+4. Fuzzing / Malformed payload recovery: Deadlock immunity and error containment.
 """
 
 from __future__ import annotations
@@ -52,19 +51,6 @@ FALLBACK_NORMAL_ENVELOPE = {
     "status": "EXECUTE",
     "confidence": 0.95,
     "slots": {"direction": "IN", "factor": 2.0},
-}
-
-FALLBACK_EMERGENCY_ENVELOPE = {
-    "command_id": "cmd_bench_emergency",
-    "timestamp": 0.0,
-    "latency_ms": 10.0,
-    "raw_transcript": "emergency stop",
-    "intent": "halt_emergency",
-    "category": "EMERGENCY",
-    "priority": "HIGH",
-    "status": "EXECUTE",
-    "confidence": 0.99,
-    "slots": {},
 }
 
 
@@ -175,14 +161,11 @@ def bench_ipc(args_or_reps: Any = 500, nlu_instance=None, reps: Optional[int] = 
     if nlu_instance is not None:
         try:
             normal = dict(nlu_instance.process("zoom in two times"))
-            emergency = dict(nlu_instance.process("emergency stop"))
         except Exception as e:
             print(f"  [warn] nlu instance failed ({e}), falling back to pre-validated envelopes.")
             normal = dict(FALLBACK_NORMAL_ENVELOPE)
-            emergency = dict(FALLBACK_EMERGENCY_ENVELOPE)
     else:
         normal = dict(FALLBACK_NORMAL_ENVELOPE)
-        emergency = dict(FALLBACK_EMERGENCY_ENVELOPE)
 
     try:
         rig = DispatcherRig("rt")
@@ -207,39 +190,7 @@ def bench_ipc(args_or_reps: Any = 500, nlu_instance=None, reps: Optional[int] = 
     )
     rig.close()
 
-    # 2. Priority Preemption
-    rig = DispatcherRig("pre", start=False)
-    for i in range(45):
-        rig.push.send(rig.orjson.dumps({**normal, "command_id": f"cmd_n{i}", "timestamp": time.time()}))
-    rig.push_prio.send(rig.orjson.dumps({**emergency, "command_id": "cmd_EMG", "timestamp": time.time()}))
-    time.sleep(0.3)
-    t_start = pc()
-    rig.start()
-    order, t_emg = [], None
-    deadline = pc() + 3
-    while pc() < deadline and rig.sub.poll(200):
-        parts = rig.sub.recv_multipart()
-        body = parts[1] if len(parts) > 1 else b"{}"
-        try:
-            cid = rig.orjson.loads(body).get("command_id")
-        except Exception:
-            cid = None
-        order.append(cid)
-        if cid == "cmd_EMG" and t_emg is None:
-            t_emg = (pc() - t_start) * 1000
-    d["preemption"] = {
-        "emergency_rank": order.index("cmd_EMG") if "cmd_EMG" in order else None,
-        "published": len(order),
-        "emergency_publish_ms_after_loop_start": t_emg,
-        "note": "rank 0 = emergency published before every backlogged normal command",
-    }
-    d["preemption_status"] = "PASS" if d["preemption"]["emergency_rank"] == 0 else "FAIL"
-    print(
-        f"  priority preemption: emergency rank {d['preemption']['emergency_rank']} of {len(order)}  [{d['preemption_status']}]"
-    )
-    rig.close()
-
-    # 3. HWM Burst
+    # 2. HWM Burst
     rig = DispatcherRig("hwm")
     r0, sent, again = get_rss_mb(), 0, 0
     t0 = pc()
@@ -269,7 +220,7 @@ def bench_ipc(args_or_reps: Any = 500, nlu_instance=None, reps: Optional[int] = 
         f"  HWM burst: sent {sent}/200, published {got}, sender drops {again}, dispatcher alive {rig.thread.is_alive()}"
     )
 
-    # 4. Malformed Payloads & Deadlock Recovery
+    # 3. Malformed Payloads & Deadlock Recovery
     bad = [
         b"",
         b"{",

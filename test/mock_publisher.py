@@ -56,7 +56,6 @@ if str(REPO_ROOT) not in sys.path:
 
 DEFAULT_SCHEMA_PATH = REPO_ROOT / "schemas" / "command_schema.json"
 DEFAULT_NLU_ADDR = os.getenv("SCRUB_NLU_ADDR", "ipc:///tmp/scrub_nlu.ipc")
-DEFAULT_NLU_PRIORITY_ADDR = os.getenv("SCRUB_NLU_PRIORITY_ADDR", "ipc:///tmp/scrub_nlu_priority.ipc")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -150,7 +149,7 @@ PRESETS: Dict[str, List[Dict[str, Any]]] = {
             intent="pick_tool",
             category="TOOL_HANDLING",
             raw_transcript="hand me the hemostat clamp",
-            slots={"tool_identifier": "hemostat"},
+            slots={"tool_identifier": "forceps"},
             confidence=0.98,
         ),
         CommandFactory.create(
@@ -295,6 +294,7 @@ PRESETS: Dict[str, List[Dict[str, Any]]] = {
         CommandFactory.create("tilt_camera", "CAMERA_LIGHT", "tilt right 15 deg", {"direction": "RIGHT", "angle_deg": 15.0}),
         CommandFactory.create("reset_camera", "CAMERA_LIGHT", "center camera view", {}),
         CommandFactory.create("pick_tool", "TOOL_HANDLING", "give me the forceps", {"tool_identifier": "forceps"}),
+        CommandFactory.create("pick_tool", "TOOL_HANDLING", "pass the tweezers", {"tool_identifier": "tweezers"}),
         CommandFactory.create("park_arm", "TOOL_HANDLING", "park the arm", {}),
         CommandFactory.create("log_event", "MONITOR_DISPLAY", "log event: procedure finished", {"event_name": "procedure finished"}),
         CommandFactory.create("halt_emergency", "EMERGENCY", "halt robot", {}, priority="HIGH"),
@@ -353,11 +353,9 @@ class MockCommandPublisher:
     def __init__(
         self,
         nlu_addr: str = DEFAULT_NLU_ADDR,
-        nlu_priority_addr: str = DEFAULT_NLU_PRIORITY_ADDR,
         schema_path: Path = DEFAULT_SCHEMA_PATH,
     ) -> None:
         self.nlu_addr = nlu_addr
-        self.nlu_priority_addr = nlu_priority_addr
         self.schema_path = Path(schema_path)
 
         # Validate schema existence
@@ -368,31 +366,22 @@ class MockCommandPublisher:
         self.validator = jsonschema.Draft202012Validator(schema)
         logger.info("Loaded schema from %s for preset validation", self.schema_path)
 
-        # ZeroMQ setup: Dual PUSH sockets (Normal + Priority)
+        # ZeroMQ setup: single PUSH socket
         self.context = zmq.Context()
 
-        # 1. Normal command channel
         self.push_sock = self.context.socket(zmq.PUSH)
         # Modern PyZMQ properties replace legacy setsockopt() calls
         self.push_sock.sndhwm = 50
         self.push_sock.sndtimeo = 1000
         self.push_sock.connect(self.nlu_addr)
-        logger.info("Mock Publisher normal channel connected to %s (PUSH, HWM=50)", self.nlu_addr)
-
-        # 2. High-priority / emergency channel
-        self.priority_push_sock = self.context.socket(zmq.PUSH)
-        # Modern PyZMQ properties replace legacy setsockopt() calls
-        self.priority_push_sock.sndhwm = 50
-        self.priority_push_sock.sndtimeo = 1000
-        self.priority_push_sock.connect(self.nlu_priority_addr)
-        logger.info("Mock Publisher priority channel connected to %s (PUSH, HWM=50)", self.nlu_priority_addr)
+        logger.info("Mock Publisher NLU channel connected to %s (PUSH, HWM=50)", self.nlu_addr)
 
     def validate_preset(self, payload: Dict[str, Any]) -> None:
         """Ensures every mock payload strictly conforms to the schema before sending."""
         self.validator.validate(payload)
 
     def send_command(self, payload: Dict[str, Any]) -> None:
-        """Validates and pushes a single command payload over the appropriate ZeroMQ channel."""
+        """Validates and pushes a single command payload over the ZeroMQ NLU channel."""
         # Refresh timestamp and command_id for live freshness
         now = datetime.now()
         seq = int(payload["command_id"].split("_")[-1]) if "_" in payload["command_id"] else 1
@@ -402,19 +391,11 @@ class MockCommandPublisher:
         self.validate_preset(payload)
         raw_bytes = orjson.dumps(payload)
 
-        is_priority = (
-            payload.get("priority") == "HIGH"
-            or payload.get("category") == "EMERGENCY"
-        )
-        target_sock = self.priority_push_sock if is_priority else self.push_sock
-        channel_name = "PRIORITY-CHANNEL" if is_priority else "NORMAL-CHANNEL"
-
-        target_sock.send(raw_bytes)
+        self.push_sock.send(raw_bytes)
 
         logger.info(
-            "Pushed [%s] via %-16s cmd=%s intent=%-16s cat=%-15s prio=%s",
+            "Pushed [%s] cmd=%s intent=%-16s cat=%-15s prio=%s",
             payload.get("status"),
-            channel_name,
             payload["command_id"],
             payload["intent"],
             payload["category"],
@@ -440,9 +421,8 @@ class MockCommandPublisher:
         return count
 
     def close(self) -> None:
-        """Closes the ZeroMQ sockets and context cleanly."""
+        """Closes the ZeroMQ socket and context cleanly."""
         self.push_sock.close(linger=100)
-        self.priority_push_sock.close(linger=100)
         self.context.term()
         logger.info("Mock Publisher closed cleanly.")
 

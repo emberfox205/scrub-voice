@@ -35,10 +35,9 @@ class DispatcherRig:
 
         self.zmq, self.orjson = zmq, orjson
         self.tag = tag
-        self.ad = {k: endpoint(f"{tag}_{k}") for k in ("nlu", "prio", "bus", "snap")}
+        self.ad = {k: endpoint(f"{tag}_{k}") for k in ("nlu", "bus", "snap")}
         self.disp = CommandDispatcher(
             nlu_addr=self.ad["nlu"],
-            nlu_priority_addr=self.ad["prio"],
             bus_addr=self.ad["bus"],
             snapshot_addr=self.ad["snap"],
         )
@@ -46,11 +45,9 @@ class DispatcherRig:
 
         self.ctx = zmq.Context()
         self.push = self.ctx.socket(zmq.PUSH)
-        self.push_prio = self.ctx.socket(zmq.PUSH)
         self.sub = self.ctx.socket(zmq.SUB)
 
         self.push.connect(self.ad["nlu"])
-        self.push_prio.connect(self.ad["prio"])
         self.sub.connect(self.ad["bus"])
         self.sub.setsockopt_string(zmq.SUBSCRIBE, "")
         time.sleep(0.2)
@@ -86,7 +83,7 @@ class DispatcherRig:
             self.disp.stop()
         except Exception:
             pass
-        for s in (self.push, self.push_prio, self.sub):
+        for s in (self.push, self.sub):
             try:
                 s.close(linger=0)
             except Exception:

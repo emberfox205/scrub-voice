@@ -1,6 +1,6 @@
 # Robotic works drafts
 proposal/
-reports/
+/reports/
 # sim_ws/
 
 # VSCode configs
@@ -67,3 +67,26 @@ artifacts/
 *.7z
 
 .agents/
+
+# Vision raw datasets and heavy image assets
+data/vision/scapels/
+data/vision/scalpel_jpg/
+data/vision/realsense_capture/
+data/vision/*_dataset/
+data/vision/dataset/
+*.heic
+*.HEIC
+runs/
+*Zone.Identifier
+
+# Machine learning model weights
+*.pt
+
+# Hardware & CAD tools
+hardware/squashfs-root/
+
+# Simulator & test debug artifacts
+MUJOCO_LOG.TXT
+sim_*.jpg
+sim_*.png
+
