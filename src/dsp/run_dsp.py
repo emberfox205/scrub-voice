@@ -6,7 +6,9 @@ Architecture:
   Gate 1: Silero VAD (voice activity detection)
   Gate 2: SRP-PHAT localizer (speaker direction of arrival)
   Mod 3:  DAS beamformer (constructive spatial filtering)
-  Mod 4:  DeepFilterNet ONNX denoiser (neural noise suppression)
+  Gate 4: ECAPA-TDNN doctor gate (optional, --doctor-gate): only audio verified
+          as the enrolled Lead Surgeon reaches ASR (source/target_speaker_gate.py)
+  Mod 4:  Neural denoiser (DuoFilter stateful ONNX by default)
 
 Address:
   SCRUB_AUDIO_ADDR: ZeroMQ socket where ASR binds PULL and DSP connects PUSH.
@@ -44,12 +46,16 @@ from src.dsp.denoise.stateful_onnx.duofilter_streaming_denoiser import DuoFilter
 from dsp.source.audio_streamer import AudioStreamer
 from dsp.source.beamformer import DASBeamformer
 from dsp.source.circuit_framing_config import AudioFramingConfig, CircularMicrophoneArray
+from dsp.source.enroll_doctor import DoctorEnroller
 from dsp.source.localizer import SRPLocalizer
+from dsp.source.speaker_verifier import SpeakerVerifier
+from dsp.source.target_speaker_gate import TargetSpeakerGate
 from dsp.source.vad import SileroVAD
 
 DEFAULT_AUDIO_ADDR = os.getenv("SCRUB_AUDIO_ADDR", "ipc:///tmp/scrub_audio.ipc")
 SAMPLE_RATE = 16000
 CHUNK_DURATION = 0.5
+DOCTOR_PROFILE_PATH = REPO_ROOT / "src" / "dsp" / "models" / "ecapa_tdnn" / "doctor_profile.npy"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] [DSP] %(message)s")
 logger = logging.getLogger("dsp")
@@ -98,6 +104,9 @@ def run_dsp_service(
     enable_snr_blend: bool = False,
     snr_low_db: float = 8.0,
     snr_high_db: float = 18.0,
+    doctor_gate: bool = False,
+    doctor_threshold: float = 0.40,
+    doctor_profile: Path = DOCTOR_PROFILE_PATH,
 ) -> None:
     """Run the DSP streaming loop."""
     logger.info("Initializing DSP subsystems...")
@@ -117,7 +126,30 @@ def run_dsp_service(
         _ = localizer.localize(dummy_multichannel)
         beamformer = DASBeamformer(geometry=geometry, framing=framing)
         _ = beamformer.beamform(dummy_multichannel, target_angles=0.0)
+        beamformer.reset_state()
         logger.info("Spatial localizer and DAS beamformer initialized.")
+
+    gate = None
+    if doctor_gate:
+        if localizer is None or beamformer is None:
+            raise ValueError("--doctor-gate needs the spatial stages; drop --no-spatial.")
+        if not Path(doctor_profile).exists():
+            raise FileNotFoundError(
+                f"Doctor profile not found: {doctor_profile}. Enroll first with "
+                "`python src/dsp/source/run_pipeline.py` (it enrolls when no profile exists)."
+            )
+        verifier = SpeakerVerifier(sample_rate=SAMPLE_RATE, similarity_threshold=doctor_threshold)
+        _ = verifier.extract_embedding(dummy_multichannel[0])
+        gate = TargetSpeakerGate(
+            verifier=verifier,
+            doctor_embedding=DoctorEnroller.load_profile(doctor_profile),
+            max_tracks=3,
+            max_ttl_frames=4,
+            tolerance_deg=15.0,
+            verification_chunks=3,
+            max_ecapa_per_frame=1,
+        )
+        logger.info(f"Doctor gate ON (ECAPA threshold {doctor_threshold}, profile {doctor_profile}).")
 
     denoiser = None
     if use_denoiser:
@@ -216,10 +248,58 @@ def run_dsp_service(
         loop=loop,
     )
 
+    def denoise(mono_audio: np.ndarray, is_speech: bool) -> np.ndarray:
+        if denoiser is None:
+            return mono_audio
+        if hasattr(denoiser, "enhance_chunk"):
+            try:
+                return denoiser.enhance_chunk(mono_audio, is_speech=is_speech)
+            except TypeError:
+                return denoiser.enhance_chunk(mono_audio)
+        return denoiser.enhance(mono_audio)
+
+    def push_chunk(mono_audio: np.ndarray, is_speech: bool, capture_time: float) -> float:
+        """Denoise one 0.5 s mono chunk, push it to ASR, return the dB change."""
+        clean_chunk = denoise(mono_audio, is_speech)
+        rms_in = float(np.sqrt(np.mean(mono_audio**2)))
+        rms_out = float(np.sqrt(np.mean(clean_chunk**2)))
+        header = {"type": "chunk", "capture_time": capture_time}
+        push.send_multipart([orjson.dumps(header), clean_chunk.astype(np.float32).tobytes()])
+        return 20 * np.log10((rms_out + 1e-9) / (rms_in + 1e-9))
+
+    def doctor_audio(chunk: np.ndarray) -> tuple[list[np.ndarray], str]:
+        """Gate 2-4 with the doctor gate: return the doctor's beamformed chunks (maybe none)."""
+        detected_angles, _ = localizer.localize(chunk)
+        angles = gate.update(detected_angles)
+        if not angles:
+            return [], "diffuse"
+        streams = beamformer.beamform(chunk, target_angles=angles)
+        verified = [r for r in gate.push(angles, streams) if r.is_doctor]
+        if verified:
+            # Newly verified: release the whole 1.5 s window that proved it.
+            best = max(verified, key=lambda r: r.score)
+            return list(best.audio), f"DOCTOR {best.angle:.0f}° verified ({best.score:.2f})"
+        doc = gate.doctor_angle
+        if doc is not None and doc in angles:
+            return [streams[angles.index(doc)]], f"DOCTOR {doc:.0f}°"
+        return [], "verifying [" + ", ".join(f"{a:.0f}°" for a in angles) + "]"
+
     in_speech = False
     silence_chunks = 0
     hangover_silence_chunks = max(1, int(round(silence_hangover_sec / CHUNK_DURATION)))
     chunk_index = 0
+
+    def end_utterance_if_due(reason: str) -> None:
+        """Count one non-speech chunk; after the hangover, send END to ASR."""
+        nonlocal in_speech, silence_chunks
+        if not in_speech:
+            return
+        silence_chunks += 1
+        if silence_chunks > hangover_silence_chunks:
+            push.send_multipart([orjson.dumps({"type": "end"})])
+            in_speech = False
+            silence_chunks = 0
+            logger.info(f"Chunk #{chunk_index:04d} | {reason} -> Sent END to ASR (silence >= {silence_hangover_sec:.1f}s)")
 
     try:
         with streamer:
@@ -241,30 +321,41 @@ def run_dsp_service(
                 is_speech = vad.is_speech_active(chunk)
                 t_vad = (time.perf_counter() - t0) * 1000
 
+                if gate is not None:
+                    # Doctor-gated path: only audio verified as the enrolled doctor reaches ASR.
+                    if not is_speech:
+                        gate.decay()
+                        end_utterance_if_due(f"VAD: SILENCE ({t_vad:.1f}ms)")
+                        continue
+                    outputs, gate_desc = doctor_audio(chunk)
+                    if not outputs:
+                        end_utterance_if_due(f"Gate: {gate_desc}")
+                        continue
+                    in_speech = True
+                    silence_chunks = 0
+                    for mono_audio in outputs:
+                        chunk_db = push_chunk(mono_audio, True, capture_time)
+                    logger.info(
+                        f"Chunk #{chunk_index:04d} | VAD: SPEECH ({t_vad:.1f}ms) | Gate: {gate_desc} | "
+                        f"Denoise: {chunk_db:+.1f}dB -> Pushed {len(outputs)} chunk(s) to ASR"
+                    )
+                    continue
+
                 vad_status_desc = "SPEECH"
                 if not is_speech:
-                    if in_speech:
-                        silence_chunks += 1
-                        if silence_chunks > hangover_silence_chunks:
-                            # Speech genuinely ended after sustained silence: send 'end' message to trigger final ASR transcription
-                            push.send_multipart([orjson.dumps({"type": "end"})])
-                            in_speech = False
-                            silence_chunks = 0
-                            logger.info(
-                                f"Chunk #{chunk_index:04d} | VAD: SILENCE ({t_vad:.1f}ms) -> Sent END to ASR (silence >= {silence_hangover_sec:.1f}s)"
-                            )
-                            continue
-                        else:
-                            # Within silence hangover window: keep utterance alive and stream audio chunk
-                            vad_status_desc = f"SILENCE-HANGOVER ({silence_chunks}/{hangover_silence_chunks})"
-                    else:
+                    if not in_speech:
                         continue
+                    if silence_chunks + 1 > hangover_silence_chunks:
+                        end_utterance_if_due(f"VAD: SILENCE ({t_vad:.1f}ms)")
+                        continue
+                    # Within silence hangover window: keep utterance alive and stream audio chunk
+                    silence_chunks += 1
+                    vad_status_desc = f"SILENCE-HANGOVER ({silence_chunks}/{hangover_silence_chunks})"
                 else:
                     in_speech = True
                     silence_chunks = 0
 
                 # Gate 2 & Mod 3: Spatial Localizer & DAS Beamformer
-                mono_audio = None
                 angle_desc = "omni"
                 if use_spatial and localizer is not None and beamformer is not None:
                     detected_angles, _ = localizer.localize(chunk)
@@ -278,24 +369,7 @@ def run_dsp_service(
                     mono_audio = vad.select_reference_channel(chunk)
 
                 # Mod 4: Neural Denoiser
-                if denoiser is not None:
-                    if hasattr(denoiser, "enhance_chunk"):
-                        try:
-                            clean_chunk = denoiser.enhance_chunk(mono_audio, is_speech=is_speech)
-                        except TypeError:
-                            clean_chunk = denoiser.enhance_chunk(mono_audio)
-                    else:
-                        clean_chunk = denoiser.enhance(mono_audio)
-                else:
-                    clean_chunk = mono_audio
-
-                # Compute dB attenuation applied by DeepFilterNet
-                rms_in = float(np.sqrt(np.mean(mono_audio**2)))
-                rms_out = float(np.sqrt(np.mean(clean_chunk**2)))
-                chunk_db = 20 * np.log10((rms_out + 1e-9) / (rms_in + 1e-9))
-
-                header = {"type": "chunk", "capture_time": capture_time}
-                push.send_multipart([orjson.dumps(header), clean_chunk.astype(np.float32).tobytes()])
+                chunk_db = push_chunk(mono_audio, is_speech, capture_time)
                 logger.info(
                     f"Chunk #{chunk_index:04d} | VAD: {vad_status_desc} ({t_vad:.1f}ms) | Angle: {angle_desc} | Denoise: {chunk_db:+.1f}dB -> Pushed 8000 samples to ASR"
                 )
@@ -401,6 +475,13 @@ def main() -> None:
         action="store_false",
         help="Disable soft-knee SNR dynamic blending (default)",
     )
+    parser.add_argument(
+        "--doctor-gate",
+        action="store_true",
+        help="Only forward audio verified as the enrolled doctor (ECAPA-TDNN). Adds ~1.5 s before the first chunk of each utterance.",
+    )
+    parser.add_argument("--doctor-threshold", type=float, default=0.40, help="ECAPA cosine threshold for the doctor gate")
+    parser.add_argument("--doctor-profile", type=Path, default=DOCTOR_PROFILE_PATH, help="Doctor embedding (.npy)")
     parser.set_defaults(denoise=True, spatial=True, realtime=True, continuous_slope=False, snr_blend=False)
 
     args = parser.parse_args()
@@ -424,6 +505,9 @@ def main() -> None:
         atten_high_db=args.atten_high_db,
         dither_dbfs=args.dither_dbfs,
         enable_snr_blend=args.snr_blend,
+        doctor_gate=args.doctor_gate,
+        doctor_threshold=args.doctor_threshold,
+        doctor_profile=args.doctor_profile,
     )
 
 

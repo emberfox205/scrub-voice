@@ -15,7 +15,7 @@ The pipeline ingests raw multi-channel audio from hardware, filters acoustic art
 | **Run Live / Offline DSP A/B Benchmark** | `python3 src/dsp/test/live_dsp_ab_benchmark.py --live-seconds 20 --target-angles 60 --with-duofilter` |
 | **Run Visual Diagnostic Dashboard** | `python src/dsp/test/plot_spatial_spectrum.py` |
 | **Run Standalone TSE Pipeline (Pi 4)** | `python src/dsp/source/run_pipeline.py` |
-| **Run ZeroMQ Supervisor DSP Daemon** | `python -m src.dsp.run_dsp` |
+| **Run ZeroMQ Supervisor DSP Daemon** | `python -m src.dsp.run_dsp` (add `--doctor-gate` to forward only the enrolled doctor) |
 
 ---
 
@@ -213,13 +213,13 @@ The following architectural and algorithmic issues remain open in the traditiona
 
 1. **Supervisor Integration Mismatch (`src/dsp/run_dsp.py`):**
    * **Constructor Signatures Fixed:** Updated all 6 stale `SRPLocalizer(...)` and `DASBeamformer(...)` callers (including `run_dsp.py`) to pass `CircularMicrophoneArray()` and `AudioFramingConfig()`.
-   * **Missing TSE Integration in Production Daemon:** `SpeakerVerifier` (Gate 4), `DoctorEnroller`, and multi-target `beamform` are only wired into the standalone `source/run_pipeline.py`. The ZeroMQ daemon `run_dsp.py` still steers only `detected_angles[0]` without speaker verification.
+   * **TSE Integration in Production Daemon (Implemented, opt-in):** Tracking, the 1.5 s ECAPA tumbling window and the per-frame ECAPA cap live in `source/target_speaker_gate.py` (`TargetSpeakerGate`), shared by `run_pipeline.py` and `run_dsp.py --doctor-gate` (also `supervisor --doctor-gate`). With the gate on, only beamformed audio from a track verified as the doctor reaches ASR; the first chunk of each utterance waits for the 1.5 s verification window. The profile must already exist (enroll by running `run_pipeline.py` once with no profile).
 
 2. **SRP-CLEAN Localization (`source/localizer.py`):**
    * **Conditional Multi-Lag $180^\circ$ Front-Back Mirror Guard (Implemented):** Opposite candidates (`|circ_dist - 180°| < tolerance_deg`) are evaluated bidirectionally across frame lags `0..2` (`0–32 ms`) using energy-weighted spectral coherence (`coherence_threshold = 0.50`), with total deflation iterations hard-capped at `max_sources + 1` to protect the Pi 4 latency budget.
    * **Empirical RTF Spatial Deflation (Implemented):** Replaced fixed unit-gain `np.conj(steer_dom)` subtraction with least-squares empirical Relative Transfer Function projection ($\hat{h}_{m,f} = \sum_t X_{t,m,f} b_{t,f}^* / \sum_t |b_{t,f}|^2$, with plane-wave fallback below `4` STFT frames), suppressing residual sidelobes under capsule gain mismatch and multipath reverberation.
    * **P90 Energy-Weighted SRP-PHAT (Implemented):** `_srp_from_stft` now weights each STFT frame by `np.clip(frame_rms / P90, 0, 1) ** 1.5` divided by total active frame weight, preventing silent micro-pauses from swamping short commands while resisting single-frame impulsive clanks and preserving moderate-level secondary speakers.
-   * **Unbounded Default `max_sources`:** Defaults to `num_mics - 1` ($5$) unless capped by the caller, which can overload downstream beamforming and ECAPA verification under multi-reflection noise.
+   * **`max_sources` Capped by Callers:** The class default is still `num_mics - 1` ($5$); `run_dsp.py`, `run_pipeline.py` and `TargetSpeakerGate` cap tracking at $3$.
    * **Empirical Thresholds:** Heuristic stopping floors (`par_threshold`, `+0.15`, `0.25 * pass1_max`, `0.35`, `coherence_threshold`) are tracked for calibration in [EMPIRICAL_THRESHOLDS_REGISTER.md](./EMPIRICAL_THRESHOLDS_REGISTER.md).
 
 3. **DAS Beamformer & Soft Wiener (`source/beamformer.py`):**
@@ -228,5 +228,5 @@ The following architectural and algorithmic issues remain open in the traditiona
 
 4. **ECAPA-TDNN Verification & Runner (`source/speaker_verifier.py`, `source/run_pipeline.py`):**
    * **Tumbling-Window Drops & Decision Latency:** `run_pipeline.py` buffers non-overlapping `1.5 s` tumbling windows (`3` chunks at `0.5 s`). Short commands or utterances interrupted when track TTL (`MAX_TTL_FRAMES = 4`) expires before reaching 3 chunks are discarded unverified, and valid utterances wait up to `1.5 s` for verification.
-   * **2-Stream Verification Buffer Overflow (`> 500 ms` ALSA XRUN):** When 2 tracked streams complete their `1.5 s` buffer on the same frame alongside 3-source SRP-CLEAN (`233.1 ms`), running 2 sequential ECAPA-TDNN checks (`221.9 ms`) pushes frame latency to **`513.5 ms > 500 ms`**, overflowing the ALSA `arecord` ring buffer (`EOFError`). In `live_latency_diagnostic.py`, staggering verification to `--max-ecapa-per-frame 1` eliminates the overflow (`0 / 60` deadline misses; `336.8 ms` mean, `397.9 ms` p95 on Pi 4), though `run_pipeline.py` does not yet enforce this cap or run ECAPA asynchronously.
-   * **Unbounded Memory Buffering in `run_pipeline.py`:** `raw_recording` and `doctor_recording` accumulate audio in RAM indefinitely until `Ctrl+C` (long sessions require bounded/RAM-staged flushing).
+   * **2-Stream Verification Buffer Overflow (Mitigated):** Two sequential ECAPA-TDNN checks plus 3-source SRP-CLEAN measured `513.5 ms > 500 ms` on Pi 4 and overflowed the ALSA ring buffer. `TargetSpeakerGate` now runs at most `max_ecapa_per_frame = 1` check per chunk (a deferred track keeps its newest full window and is checked next chunk), matching `live_latency_diagnostic.py --max-ecapa-per-frame 1` (`0 / 60` deadline misses; `336.8 ms` mean, `397.9 ms` p95). ECAPA still runs synchronously.
+   * **Recording in `run_pipeline.py` (Fixed):** Raw reference and doctor audio are streamed as 16-bit PCM to a RAM-staged WAV (`/dev/shm`) and moved to `data/dsp/output/` once at shutdown, instead of accumulating float arrays in Python lists.
