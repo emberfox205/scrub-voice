@@ -286,7 +286,7 @@ python -m src.orchestrator.supervisor --sim
 
 ---
 
-## 9. Operator Control & Mode Switching via `test_monitor_prompt.py`
+## 9. Operator Control & Mode Switching via `tools/monitor_prompt.py`
 
 The test prompt console (`tools/monitor_prompt.py`) provides operators with structured command dispatch and operational mode control:
 
