@@ -109,7 +109,7 @@ A file is named `test_*.py` only if pytest should run it.
 * **`tools/`**: scripts a person runs: `record_audio.py`, `dsp_listen.py`, `asr_audio.py`, `monitor_prompt.py`, `mock_publisher.py`, `nlu_edge_check.py`, `diag/vision/grasp_lab.py`.
 * **`src/<subsystem>/test/`**: each subsystem's own tests and hardware scripts stay with the subsystem and are owned by it. pytest collects the tests through `testpaths`; the benchmarks and hand-run scripts are started through `bench/subsystems.py`.
 * **Shared constants:** `src/common/audio_config.py` (device, sample rate, chunk, mic geometry, thresholds). Used by `test/`, `bench/`, `tools/`; production code keeps its own values.
-* **Import rule:** `src/` never imports from `test/`, `bench/` or `tools/`. The one existing exception (`src/dsp/test/live_dsp_ab_benchmark.py` → `test.benchmarks.common.reporting`) is served by a re-export shim in `test/benchmarks/common/`; delete the shim once that import points at `bench.common.reporting`.
+* **Import rule:** `src/` never imports from `test/`, `bench/` or `tools/`. The one exception is `src/dsp/test/live_dsp_ab_benchmark.py`, a benchmark script that lives with its subsystem and imports `md_table` / `tex_table` from `bench.common.reporting`.
 
 ---
 

@@ -40,6 +40,8 @@ TARGETS: Dict[str, Target] = {
                              "Per-intent ASR breakdown of the last asr run"),
     "dsp-ab": Target("src/dsp/test/live_dsp_ab_benchmark.py",
                      "A/B of DSP variants on one live or WAV 6-channel capture (AudioStreamer)"),
+    "dsp-ab-plot": Target("src/dsp/test/plot_ab_benchmark.py",
+                          "Paper figures (PNG/PDF) from dsp-ab result folders: --input data/dsp/output"),
     "dsp-latency": Target("src/dsp/test/live_latency_diagnostic.py",
                           "4-gate DSP latency diagnostic, live or offline"),
     "dsp-spectrum": Target("src/dsp/test/plot_spatial_spectrum.py",

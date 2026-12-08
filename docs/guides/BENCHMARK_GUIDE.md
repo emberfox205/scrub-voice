@@ -73,6 +73,7 @@ Benchmarks owned by a subsystem stay next to its code and are started through `b
 | `asr-compare` | `src/asr/scripts/compare_configs.py` | Paired cluster bootstrap between ASR configs |
 | `asr-per-intent` | `src/asr/scripts/per_intent.py` | Per-intent breakdown of the last ASR run |
 | `dsp-ab` | `src/dsp/test/live_dsp_ab_benchmark.py` | A/B of DSP variants on one live or WAV capture (`AudioStreamer`) |
+| `dsp-ab-plot` | `src/dsp/test/plot_ab_benchmark.py` | Ablation figures (PNG, `--pdf` for vector) from `live_ab_*` folders written by `dsp-ab` |
 | `dsp-latency` | `src/dsp/test/live_latency_diagnostic.py` | 4-gate DSP latency diagnostic |
 | `dsp-spectrum` | `src/dsp/test/plot_spatial_spectrum.py` | SRP localizer spatial-spectrum plots |
 

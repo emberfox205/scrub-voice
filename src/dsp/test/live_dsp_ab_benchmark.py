@@ -54,7 +54,7 @@ from source.beamformer import DASBeamformer
 from source.circuit_framing_config import AudioFramingConfig, CircularMicrophoneArray
 from source.localizer import SRPLocalizer
 from source.vad import SileroVAD
-from test.benchmarks.common.reporting import md_table, tex_table
+from bench.common.reporting import md_table, tex_table
 
 SAMPLE_RATE = 16000
 CHUNK_DURATION = 0.5
