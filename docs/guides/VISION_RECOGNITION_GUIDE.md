@@ -8,10 +8,10 @@ This guide documents the vision subsystem located in `src/vision/` for real-time
 
 | Task | Command |
 | :--- | :--- |
-| **Test on Sample Image** | `python test/test_vision_grasp.py --source data/vision/desk.jpg` |
-| **Live RealSense Stream** | `python test/test_vision_grasp.py --source realsense` |
-| **Latency Benchmark (50 runs)** | `python test/test_vision_grasp.py --source data/vision/desk.jpg --benchmark --runs 50` |
-| **Run Automated Integration Tests** | `python test/test_vision_grasp.py --test` |
+| **Test on Sample Image** | `python tools/diag/vision/grasp_lab.py --source data/vision/desk.jpg` |
+| **Live RealSense Stream** | `python tools/diag/vision/grasp_lab.py --source realsense` |
+| **Latency Benchmark (50 runs)** | `python tools/diag/vision/grasp_lab.py --source data/vision/desk.jpg --benchmark --runs 50` |
+| **Run Automated Integration Tests** | `python tools/diag/vision/grasp_lab.py --test` |
 
 ---
 
@@ -48,7 +48,7 @@ The vision pipeline is architected around a lean, single-engine **YOLO instance 
 Run tests directly on the included sample image:
 
 ```bash
-python3 test/test_vision_grasp.py --source data/vision/desk.jpg
+python3 tools/diag/vision/grasp_lab.py --source data/vision/desk.jpg
 ```
 
 *(Displays the detected bounding boxes, masks, grasp crosshairs, and UR10e coordinates immediately)*.
@@ -58,7 +58,7 @@ python3 test/test_vision_grasp.py --source data/vision/desk.jpg
 Connect the Intel RealSense to USB 3.0 and run:
 
 ```bash
-python3 test/test_vision_grasp.py --source realsense
+python3 tools/diag/vision/grasp_lab.py --source realsense
 ```
 
 ### Option C: High-Speed Latency Benchmark
@@ -66,7 +66,7 @@ python3 test/test_vision_grasp.py --source realsense
 Profiles capture, detection, and grasping latencies:
 
 ```bash
-python3 test/test_vision_grasp.py --source data/vision/desk.jpg --benchmark --runs 50
+python3 tools/diag/vision/grasp_lab.py --source data/vision/desk.jpg --benchmark --runs 50
 ```
 
 ---
@@ -117,7 +117,7 @@ You can seamlessly switch models using the `--model` flag across `mission_runner
    ```bash
    # Automatically uses surgical_tools_seg.pt by default (or explicitly passed)
    python3 src/actuators/mission_runner.py --target scalpel --sim
-   python3 test/test_vision_grasp.py --source tray.jpg --model surgical_tools_seg.pt
+   python3 tools/diag/vision/grasp_lab.py --source tray.jpg --model surgical_tools_seg.pt
    ```
 
    *Recognizes actual surgical instruments: `scalpel`, `scissors`, `forceps` (clamps & hemostats), `tweezers` (spring pickups).*
@@ -126,7 +126,7 @@ You can seamlessly switch models using the `--model` flag across `mission_runner
 
    ```bash
    python3 src/actuators/mission_runner.py --target scissors --model yolov8n-seg.pt --sim
-   python3 test/test_vision_grasp.py --source data/vision/desk.jpg --model yolov8n-seg.pt
+   python3 tools/diag/vision/grasp_lab.py --source data/vision/desk.jpg --model yolov8n-seg.pt
    ```
 
    *Recognizes common everyday proxy objects (kitchen scissors, cutlery, knives).*
@@ -177,7 +177,7 @@ The estimator loads `src/actuators/camera_extrinsics.json` with the full 6-DOF H
 Run the automated integration test suite:
 
 ```bash
-python3 test/test_vision_grasp.py --test
+python3 tools/diag/vision/grasp_lab.py --test
 ```
 
 Verifies image frame acquisition, contour segmentation, PCA major-axis calculation, UR10e target pose bounds, and RG-2 gripper millimeter clamping widths.
@@ -195,7 +195,7 @@ To eliminate latency jitter, auto-exposure hunting, and brightness fluctuations 
 
 You can customize these via CLI flags if needed:
 ```bash
-python3 test/test_vision_grasp.py --source realsense --fps 15 --exposure 66000 --gain 32
+python3 tools/diag/vision/grasp_lab.py --source realsense --fps 15 --exposure 66000 --gain 32
 ```
 
 ### 2. USB 2.0 vs USB 3.0 Bandwidth Optimization

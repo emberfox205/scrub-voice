@@ -9,19 +9,19 @@
 
 | Subsystem / Tool | Script | Primary Verification | Command |
 | :--- | :--- | :--- | :--- |
-| **DSP Audio Listening** | `test/test_dsp_listen.py` | Human listening: Raw $\rightarrow$ Beam $\rightarrow$ Denoised | `python test/test_dsp_listen.py --input data/asr/test_mix_voice.wav` |
-| **DSP Matrix Eval** | `test/test_denoiser_eval.py` | Side-by-side denoiser matrix vs. ASR & NLU | `python test/test_denoiser_eval.py --audio data/asr/test_clip_event.wav` |
-| **ASR Speech-to-Text** | `test/test_asr_audio.py` | Transcribe audio, RTF latency, vocab check | `python test/test_asr_audio.py data/asr/test_clip_event.wav` |
-| **NLU Edge Profiler** | `test/test_edge.py` | Cold-start ($< 1\text{s}$), RAM ($< 300\text{ MB}$), 100% schema | `python test/test_edge.py` |
+| **DSP Audio Listening** | `tools/dsp_listen.py` | Human listening: Raw $\rightarrow$ Beam $\rightarrow$ Denoised | `python tools/dsp_listen.py --input data/asr/test_mix_voice.wav` |
+| **DSP Matrix Eval** | `bench/bench_denoiser_eval.py` | Side-by-side denoiser matrix vs. ASR & NLU | `python bench/bench_denoiser_eval.py --audio data/asr/test_clip_event.wav` |
+| **ASR Speech-to-Text** | `tools/asr_audio.py` | Transcribe audio, RTF latency, vocab check | `python tools/asr_audio.py data/asr/test_clip_event.wav` |
+| **NLU Edge Profiler** | `tools/nlu_edge_check.py` | Cold-start ($< 1\text{s}$), RAM ($< 300\text{ MB}$), 100% schema | `python tools/nlu_edge_check.py` |
 | **Monitor Web Dashboard** | `src/monitor/server.py` | FastAPI WebSocket server (`:8000`) | `python src/monitor/server.py --host 0.0.0.0 --port 8000` |
-| **Monitor Prompt Console** | `test/test_monitor_prompt.py` | Interactive CLI console for clinical commands | `python test/test_monitor_prompt.py` |
-| **Monitor Handlers** | `test/test_monitor_handlers.py` | State transitions, slice clamping, safety interlocks | `python -m unittest test/test_monitor_handlers.py` |
-| **Monitor Pipeline** | `test/test_monitor_pipeline.py` | IPC PUB/SUB $\rightarrow$ MonitorBridge $\rightarrow$ WebSocket | `python -m unittest test/test_monitor_pipeline.py` |
-| **Command Dispatcher** | `test/test_orchestrator.py` | Topic routing, emergency broadcast, schema gating | `python -m unittest test/test_orchestrator.py` |
-| **Supervisor Chaos** | `test/test_supervisor_chaos.py` | `SIGKILL` fault injection, sub-2s recovery | `python -m unittest test/test_supervisor_chaos.py` |
-| **MuJoCo Simulation** | `test/test_mujoco_sim.py` | UR-10e kinematics, RG-2 actuation, trajectories | `python -m unittest test/test_mujoco_sim.py` |
-| **Hardware Audio Rec** | `test/record_audio.py` | RAM-first staging, DMA alignment, live dB meter | `python test/record_audio.py -d 5` |
-| **Mock Publisher** | `test/mock_publisher.py` | Inject preset command streams into ZeroMQ bus | `python test/mock_publisher.py --preset routine` |
+| **Monitor Prompt Console** | `tools/monitor_prompt.py` | Interactive CLI console for clinical commands | `python tools/monitor_prompt.py` |
+| **Monitor Handlers** | `test/unit/monitor/test_monitor_handlers.py` | State transitions, slice clamping, safety interlocks | `python -m unittest test/unit/monitor/test_monitor_handlers.py` |
+| **Monitor Pipeline** | `test/integration/test_monitor_pipeline.py` | IPC PUB/SUB $\rightarrow$ MonitorBridge $\rightarrow$ WebSocket | `python -m unittest test/integration/test_monitor_pipeline.py` |
+| **Command Dispatcher** | `test/unit/orchestrator/test_orchestrator.py` | Topic routing, emergency broadcast, schema gating | `python -m unittest test/unit/orchestrator/test_orchestrator.py` |
+| **Supervisor Chaos** | `test/integration/test_supervisor_chaos.py` | `SIGKILL` fault injection, sub-2s recovery | `python -m unittest test/integration/test_supervisor_chaos.py` |
+| **MuJoCo Simulation** | `test/integration/test_mujoco_sim.py` | UR-10e kinematics, RG-2 actuation, trajectories | `python -m unittest test/integration/test_mujoco_sim.py` |
+| **Hardware Audio Rec** | `tools/record_audio.py` | RAM-first staging, DMA alignment, live dB meter | `python tools/record_audio.py -d 5` |
+| **Mock Publisher** | `tools/mock_publisher.py` | Inject preset command streams into ZeroMQ bus | `python tools/mock_publisher.py --preset routine` |
 
 ---
 
@@ -38,10 +38,10 @@ Processes any input WAV file offline and exports three sequential stages to `art
 
 ```bash
 # Test on repository reference multi-channel recording:
-python test/test_dsp_listen.py --input data/asr/test_mix_voice.wav
+python tools/dsp_listen.py --input data/asr/test_mix_voice.wav
 
 # Test on any single-channel speech file (synthesizes 6-mic circular array with noise):
-python test/test_dsp_listen.py --input path/to/my_speech.wav --simulate-array --noise-db 5.0
+python tools/dsp_listen.py --input path/to/my_speech.wav --simulate-array --noise-db 5.0
 ```
 
 **What to listen for:**
@@ -54,7 +54,7 @@ python test/test_dsp_listen.py --input path/to/my_speech.wav --simulate-array --
 Benchmarks 4 conditions (`Beamformed`, `Denoised Old`, `Denoised New` with 2.5 kHz split-band shield, and `Denoised Dialed-back` capped at 12 dB) side-by-side against Vosk ASR and downstream NLU:
 
 ```bash
-python test/test_denoiser_eval.py --audio data/asr/test_clip_event.wav
+python bench/bench_denoiser_eval.py --audio data/asr/test_clip_event.wav
 ```
 
 ### 2.3 Diagnosing Common DSP Acoustic Glitches
@@ -72,13 +72,13 @@ Feeds any audio file (DSP outputs, phone recordings, synthetic TTS) into the pro
 
 ```bash
 # Standard transcription with latency and Real-Time Factor (RTF < 0.30 target):
-python test/test_asr_audio.py data/asr/test_clip_event.wav
+python tools/asr_audio.py data/asr/test_clip_event.wav
 
 # Enable strict surgical grammar and preview downstream NLU classification:
-python test/test_asr_audio.py data/asr/test_clip_event.wav --grammar --with-nlu
+python tools/asr_audio.py data/asr/test_clip_event.wav --grammar --with-nlu
 
 # Batch evaluation across a directory of audio files:
-python test/test_asr_audio.py artifacts/dsp_listen/
+python tools/asr_audio.py artifacts/dsp_listen/
 ```
 
 **Output Metrics:**
@@ -104,7 +104,7 @@ python src/asr/scripts/transcribe.py data/asr/test_mix_voice.wav --config vosk-g
 Validates the production `VoiceToIntentPipeline` (`setfit_bge-micro-v2_8k`) against Raspberry Pi 4 edge constraints:
 
 ```bash
-python test/test_edge.py
+python tools/nlu_edge_check.py
 ```
 
 **Checked Constraints:**
@@ -127,7 +127,7 @@ python src/orchestrator/dispatcher.py
 python src/monitor/server.py --host 0.0.0.0 --port 8000
 
 # Terminal 2: Launch the interactive prompt console:
-python test/test_monitor_prompt.py
+python tools/monitor_prompt.py
 ```
 
 **Interactive Quick Menu:**
@@ -140,30 +140,30 @@ python test/test_monitor_prompt.py
 
 **Direct Single-Command Invocations:**
 ```bash
-python test/test_monitor_prompt.py "open ct scan"
-python test/test_monitor_prompt.py "navigate to slice 75"
-python test/test_monitor_prompt.py "zoom display by 3 times"
-python test/test_monitor_prompt.py "emergency stop immediately"
+python tools/monitor_prompt.py "open ct scan"
+python tools/monitor_prompt.py "navigate to slice 75"
+python tools/monitor_prompt.py "zoom display by 3 times"
+python tools/monitor_prompt.py "emergency stop immediately"
 ```
 
-### 5.2 Mock Publisher Presets (`test/mock_publisher.py`)
+### 5.2 Mock Publisher Presets (`tools/mock_publisher.py`)
 
 ```bash
 # Automated routine surgical workflow (opens CT, scrolls slices, zooms, picks scalpel):
-python test/mock_publisher.py --preset routine --interval 1.5
+python tools/mock_publisher.py --preset routine --interval 1.5
 
 # Rapid emergency burst test:
-python test/mock_publisher.py --preset emergency
+python tools/mock_publisher.py --preset emergency
 ```
 
 ### 5.3 Automated Monitor Unit & Pipeline Tests
 
 ```bash
 # Test all modular intent handlers (scan, slice, zoom, tool, emergency, event):
-python -m unittest test/test_monitor_handlers.py
+python -m unittest test/unit/monitor/test_monitor_handlers.py
 
 # Test ZeroMQ PUB/SUB -> MonitorBridge -> WebSocket async broadcasting:
-python -m unittest test/test_monitor_pipeline.py
+python -m unittest test/integration/test_monitor_pipeline.py
 ```
 
 ---
@@ -173,7 +173,7 @@ python -m unittest test/test_monitor_pipeline.py
 ### 6.1 Command Dispatcher Routing & Schema Gating (`test_orchestrator.py`)
 
 ```bash
-python -m unittest test/test_orchestrator.py
+python -m unittest test/unit/orchestrator/test_orchestrator.py
 ```
 
 Validates multi-topic routing (`TOOL_HANDLING`, `MONITOR_DISPLAY`, `EMERGENCY`), schema gating to `ERROR`, and single-channel FIFO dispatch over `SCRUB_NLU_ADDR`.
@@ -181,30 +181,30 @@ Validates multi-topic routing (`TOOL_HANDLING`, `MONITOR_DISPLAY`, `EMERGENCY`),
 ### 6.2 Supervisor Chaos & Auto-Recovery (`test_supervisor_chaos.py`)
 
 ```bash
-python -m unittest test/test_supervisor_chaos.py
+python -m unittest test/integration/test_supervisor_chaos.py
 ```
 
 Injects `SIGKILL` (-9) into active subsystem child workers (DSP, ASR, NLU) and verifies sub-2.0 s watchdog recovery without dropping the WebSocket dashboard connection.
 
-### 6.3 Hardware Recording (`test/record_audio.py`)
+### 6.3 Hardware Recording (`tools/record_audio.py`)
 
 Conforms to `AGENTS.md` edge guardrails (RAM-first `/dev/shm` staging, `--buffer-size=65536 --period-size=8192` DMA alignment, `SIGINT` ALSA cleanup):
 
 ```bash
 # 5-second recording:
-python test/record_audio.py -d 5 -o data/wav_files/test_capture.wav
+python tools/record_audio.py -d 5 -o data/wav_files/test_capture.wav
 
 # Interactive manual recording (press Enter to stop):
-python test/record_audio.py --manual
+python tools/record_audio.py --manual
 
 # Record and immediately run ASR + NLU evaluation:
-python test/record_audio.py -d 5 --eval
+python tools/record_audio.py -d 5 --eval
 ```
 
 ### 6.4 MuJoCo Simulation (`test_mujoco_sim.py`)
 
 ```bash
-python -m unittest test/test_mujoco_sim.py
+python -m unittest test/integration/test_mujoco_sim.py
 ```
 
 ---
@@ -215,7 +215,7 @@ python -m unittest test/test_mujoco_sim.py
 | :--- | :--- | :--- |
 | **`ALSA lib pcm.c: xrun: prepare error`** | Hardware DMA period buffer under/overflow on Raspberry Pi | Run recordings with aligned DMA periods: `--buffer-size=65536 --period-size=8192` (handled automatically by `record_audio.py`). |
 | **`zmq.error.ZMQError: Address already in use`** | Previous service crashed without closing socket, or port 8000/5555 is occupied | Kill orphaned processes: `pkill -9 -f "dispatcher.py\|monitor/server.py"` or check `lsof -i :8000` (Linux). |
-| **`jsonschema.exceptions.ValidationError`** | Command envelope missing one of the mandatory keys | Verify NLU output against `schemas/command_schema.json` via `test/test_edge.py`. Ensure `command_id` matches `^cmd_[a-zA-Z0-9_]+$`. |
+| **`jsonschema.exceptions.ValidationError`** | Command envelope missing one of the mandatory keys | Verify NLU output against `schemas/command_schema.json` via `tools/nlu_edge_check.py`. Ensure `command_id` matches `^cmd_[a-zA-Z0-9_]+$`. |
 | **ASR outputs empty string on speech** | WAV file is 44.1 kHz/48 kHz or 32-bit float | Convert audio to 16 kHz 16-bit signed PCM mono: `sox input.wav -r 16000 -c 1 -b 16 output.wav` or use `test_dsp_listen.py`. |
 | **Monitor UI displays "Disconnected"** | WebSocket gateway not running on port 8000 | Start `python src/orchestrator/dispatcher.py` and `python src/monitor/server.py` before opening browser or running `test_monitor_prompt.py`. |
 | **PyTorch CPU throttling / lag on Pi 4** | PyTorch spawning threads across all cores, causing scheduling contention | Set `torch.set_num_threads(1)` or `(2)`. The NLU pipeline is pre-configured for 2 threads on edge ARM. |

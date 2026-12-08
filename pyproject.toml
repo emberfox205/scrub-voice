@@ -75,16 +75,21 @@ torch = { index = "pytorch-cpu" }
 torchaudio = { index = "pytorch-cpu" }
 
 [tool.pytest.ini_options]
+# test/  = top-level unit + integration tests, src/ = each subsystem's own tests.
+# bench/ and tools/ hold benchmarks and hand-run scripts and are never collected.
 testpaths = ["test", "src"]
 python_files = ["test_*.py"]
+pythonpath = [".", "src"]
+markers = [
+    "model: needs model weights that are not in git (SetFit, Vosk, ECAPA, ONNX)",
+    "gl: needs an OpenGL context for MuJoCo camera rendering (auto-skipped without one)",
+    "slow: takes more than ~10 s",
+    "integration: starts sockets, processes or a simulator",
+]
 addopts = [
     "-p", "no:launch_testing",
     "-p", "no:launch_ros",
-    "--ignore=test/test_asr_audio.py",
-    "--ignore=test/test_dsp_listen.py",
-    "--ignore=test/test_denoiser_eval.py",
-    "--ignore=test/test_monitor_prompt.py",
-    "--ignore=test/test_vision_grasp.py",
+    # Hand-run hardware scripts inside src/dsp/test (owned by DSP, not moved).
     "--ignore=src/dsp/test/live_vad_hardware.py",
     "--ignore=src/dsp/test/live_streamer_vad.py",
     "--ignore=src/dsp/test/live_vad_localizer.py",
@@ -109,6 +114,8 @@ known_first_party = [
     "vision",
     "source",
     "mock_publisher",
+    "bench",
+    "tools",
 ]
 ignore_notebooks = true
 exclude = ["venv", "\\.venv", "hardware", "data", "docs"]

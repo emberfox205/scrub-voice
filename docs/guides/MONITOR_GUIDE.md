@@ -10,7 +10,7 @@ This document describes the architecture, ZeroMQ integration, WebSocket streamin
 | :--- | :--- |
 | **Start Central Orchestrator** | `python -m src.orchestrator.dispatcher` |
 | **Start Monitor Web Gateway** | `python -m src.monitor.server --host 0.0.0.0 --port 8000` |
-| **Run Monitor & IPC Tests** | `pytest test/test_monitor_handlers.py test/test_monitor_pipeline.py test/test_orchestrator.py` |
+| **Run Monitor & IPC Tests** | `pytest test/unit/monitor/test_monitor_handlers.py test/integration/test_monitor_pipeline.py test/unit/orchestrator/test_orchestrator.py` |
 
 ---
 
@@ -115,5 +115,5 @@ Open `http://localhost:8000` in any browser.
 
 ### Run Streamlined Automated Tests:
 ```bash
-pytest test/test_monitor_handlers.py test/test_monitor_pipeline.py test/test_orchestrator.py
+pytest test/unit/monitor/test_monitor_handlers.py test/integration/test_monitor_pipeline.py test/unit/orchestrator/test_orchestrator.py
 ```

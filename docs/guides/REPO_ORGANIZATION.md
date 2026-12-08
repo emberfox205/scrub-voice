@@ -16,6 +16,8 @@ scrub-voice/
 ├── pyproject.toml
 ├── requirements.txt             # Auto-generated via `uv export`
 ├── uv.lock
+├── bench/                       # Benchmarks (numbers for reports); never collected by pytest
+│   └── common/                  # Shared acoustics, stats, telemetry, registry, reporting
 ├── data/
 │   ├── asr/
 │   ├── dsp/
@@ -26,6 +28,7 @@ scrub-voice/
 │   └── reports/                 # Point-in-time reports, ADRs, findings
 ├── schemas/
 ├── src/
+│   ├── common/                  # Shared constants for tests/bench/tools (audio_config.py)
 │   ├── actuators/
 │   │   ├── mujoco/
 │   │   └── sim_ws/
@@ -39,7 +42,14 @@ scrub-voice/
 │   ├── nlu/
 │   │   └── models/
 │   └── orchestrator/
-└── test/
+├── test/                        # pytest: top-level unit + integration tests
+│   ├── conftest.py              # Markers (model, gl, slow, integration), OpenGL auto-skip
+│   ├── unit/<subsystem>/
+│   ├── integration/
+│   ├── support/                 # Importable test helpers (mock_publisher)
+│   └── benchmarks/common/       # Compatibility shim only (see below)
+└── tools/                       # Hand-run scripts: recording, listening, prompts, diagnostics
+    └── diag/
 ```
 
 ---
@@ -90,10 +100,16 @@ scrub-voice/
     * `models/`: Local edge model directories containing fine-tuned checkpoints and tokenizer configurations (e.g., `setfit_bge-micro-v2_8k/`).
   * `orchestrator/`: Central event-driven orchestrator managing ZeroMQ command dispatching (`ipc:///tmp/scrub_bus.ipc`), state snapshot caching, and telemetry.
 
-### `test/`
+### `test/`, `bench/`, `tools/`
 
-* **Purpose:** Top-level end-to-end testing, modular benchmark runners, interactive audio listening, and edge performance profiling scripts (e.g., `test_edge.py`, `test_dsp_listen.py`, `test_asr_audio.py`, `test_monitor_prompt.py`, `benchmark_suite.py`).
-  * `benchmarks/`: Modular benchmark runner suite (`bench_smoke.py`, `bench_ipc.py`, `bench_dsp.py`, `bench_nlu.py`, `bench_asr.py`, `bench_e2e.py`, `bench_live.py`, `bench_soak.py`) and statistical/telemetry modules in `common/`.
+A file is named `test_*.py` only if pytest should run it.
+
+* **`test/`** (pytest, fast, no microphone): `unit/<subsystem>/` for isolated logic, `integration/` for tests that start sockets, processes or the simulator, `support/` for helpers tests import, `conftest.py` for markers. Run: `uv run pytest`, or `uv run pytest -m "not slow and not integration"` for a quick pass.
+* **`bench/`**: benchmark runners (`bench_smoke.py`, `bench_ipc.py`, `bench_dsp.py`, `bench_nlu.py`, `bench_asr.py`, `bench_e2e.py`, `bench_live.py`, `bench_soak.py`, `bench_denoiser_eval.py`, `benchmark_suite.py`) and `common/`. Outputs go to `results/<stage>/` (gitignored). See `BENCHMARK_GUIDE.md`.
+* **`tools/`**: scripts a person runs: `record_audio.py`, `dsp_listen.py`, `asr_audio.py`, `monitor_prompt.py`, `mock_publisher.py`, `nlu_edge_check.py`, `diag/vision/grasp_lab.py`.
+* **`src/<subsystem>/test/`**: each subsystem's own tests and hardware scripts stay with the subsystem and are owned by it. pytest collects them through `testpaths`.
+* **Shared constants:** `src/common/audio_config.py` (device, sample rate, chunk, mic geometry, thresholds). Used by `test/`, `bench/`, `tools/`; production code keeps its own values.
+* **Import rule:** `src/` never imports from `test/`, `bench/` or `tools/`. The one existing exception (`src/dsp/test/live_dsp_ab_benchmark.py` → `test.benchmarks.common.reporting`) is served by a re-export shim in `test/benchmarks/common/`; delete the shim once that import points at `bench.common.reporting`.
 
 ---
 

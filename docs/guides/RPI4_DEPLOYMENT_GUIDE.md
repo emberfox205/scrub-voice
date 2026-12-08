@@ -61,10 +61,10 @@ pip install -r requirements-rpi.txt
 
 ## 5. Running Edge Verification & Benchmarks
 
-### Option A: Edge Verification Test (`test/test_edge.py`)
+### Option A: Edge Verification Test (`tools/nlu_edge_check.py`)
 Validates cold-start loading time, resident memory footprint, CPU core affinity, and 100% JSON schema compliance against [`schemas/command_schema.json`](../schemas/command_schema.json):
 ```bash
-python test/test_edge.py
+python tools/nlu_edge_check.py
 ```
 
 Example output:
@@ -87,16 +87,16 @@ STATUS: ALL EDGE GUARDS PASSED
 ============================================================
 ```
 
-### Option B: Isolated NLU Benchmark Suite (`test/benchmarks/bench_nlu.py`)
+### Option B: Isolated NLU Benchmark Suite (`bench/bench_nlu.py`)
 Evaluates intent accuracy, slot extraction F1 score, Wilson 95% confidence intervals, and PyTorch CPU thread scaling:
 ```bash
-python test/benchmarks/bench_nlu.py --reps-nlu 5 --nlu-thread-sweep --out results/nlu
+python bench/bench_nlu.py --reps-nlu 5 --nlu-thread-sweep --out results/nlu
 ```
 
-### Option C: Live Interactive Prompt Console (`test/test_monitor_prompt.py`)
+### Option C: Live Interactive Prompt Console (`tools/monitor_prompt.py`)
 Type natural language commands in real time to verify intent classification and slot extraction against the Intraoperative Monitor:
 ```bash
-python test/test_monitor_prompt.py
+python tools/monitor_prompt.py
 ```
 
 ### Option D: Dual-Terminal SSH Operator Workflow
@@ -111,10 +111,10 @@ python -m src.orchestrator.supervisor --enable-actuators
 **Terminal 2 (Prompt Console & Operator Mode Control):**
 ```bash
 # Direct tool command
-python test/test_monitor_prompt.py --pick-tool scalpel
+python tools/monitor_prompt.py --pick-tool scalpel
 
 # Or interactive menu with operational mode switching ([M])
-python test/test_monitor_prompt.py
+python tools/monitor_prompt.py
 ```
 *Note: Ensure the arm is parked (`park_arm`) before switching operational modes from `TOOL_HANDLING` to `CAMERA_LIGHT`.*
 

@@ -1,2 +1,1 @@
-"""Shared statistical, acoustic, telemetry, and reporting utilities."""
-
+"""Compatibility package; see ``bench/common``."""

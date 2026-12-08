@@ -78,10 +78,10 @@ The dashboard renders the live DICOM viewport, active surgical tool telemetry, p
 - **SSH Operator Prompt Console (Alternative):** In a second terminal on the Pi:
   ```bash
   # Send direct tool command
-  python test/test_monitor_prompt.py --pick-tool scalpel
+  python tools/monitor_prompt.py --pick-tool scalpel
 
   # Or launch interactive console menu
-  python test/test_monitor_prompt.py
+  python tools/monitor_prompt.py
   ```
 
 ---

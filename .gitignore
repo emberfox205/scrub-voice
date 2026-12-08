@@ -90,3 +90,6 @@ MUJOCO_LOG.TXT
 sim_*.jpg
 sim_*.png
 
+
+# Bench recordings of people stay out of git (share via team Drive); manifests are fine
+data/bench/**/*.wav

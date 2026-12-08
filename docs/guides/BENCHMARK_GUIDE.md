@@ -10,42 +10,44 @@
 
 | Scope | Command |
 | :--- | :--- |
-| **Fast CI/CD Smoke (< 5s)** | `python test/benchmarks/bench_smoke.py` |
-| **Smoke + SetFit Weights** | `python test/benchmarks/bench_smoke.py --with-nlu` |
-| **IPC Microbenchmark** | `python test/benchmarks/bench_ipc.py --reps-ipc 500 --out results/ipc` |
-| **Isolated DSP Sweep** | `python test/benchmarks/bench_dsp.py --synthetic 10 --reps 50 --snr-sweep 20,15,10,5,0 --out results/dsp` |
-| **Isolated NLU Sweep** | `python test/benchmarks/bench_nlu.py --reps-nlu 5 --nlu-thread-sweep --out results/nlu` |
-| **Isolated ASR Eval** | `python test/benchmarks/bench_asr.py --manifest data/bench/manifest.jsonl --asrs vosk_grammar,vosk_open --out results/asr` |
-| **E2E Pipeline Ablation** | `python test/benchmarks/bench_e2e.py --synthetic 10 --snr-sweep 15,10,5,0 --out results/e2e` |
-| **Live Capture (Pi 4)** | `python test/benchmarks/bench_live.py --live-seconds 10 --live-device 1 --live-channels 8 --out results/live` |
-| **2-Hour Soak Test** | `python test/benchmarks/bench_soak.py --soak-minutes 120 --synthetic 10 --out results/soak` |
-| **Master Orchestrator** | `python test/benchmark_suite.py --manifest data/bench/manifest.jsonl --noise-wav data/noise/or_noise.wav --scope both --baselines --seeds 3 --tag paper_eval --out results/full_eval` |
+| **Fast CI/CD Smoke (< 5s)** | `python bench/bench_smoke.py` |
+| **Smoke + SetFit Weights** | `python bench/bench_smoke.py --with-nlu` |
+| **IPC Microbenchmark** | `python bench/bench_ipc.py --reps-ipc 500 --out results/ipc` |
+| **Isolated DSP Sweep** | `python bench/bench_dsp.py --synthetic 10 --reps 50 --snr-sweep 20,15,10,5,0 --out results/dsp` |
+| **Isolated NLU Sweep** | `python bench/bench_nlu.py --reps-nlu 5 --nlu-thread-sweep --out results/nlu` |
+| **Isolated ASR Eval** | `python bench/bench_asr.py --manifest data/asr/bench_manifest.jsonl --asrs vosk_grammar,vosk_open --out results/asr` |
+| **E2E Pipeline Ablation** | `python bench/bench_e2e.py --synthetic 10 --snr-sweep 15,10,5,0 --out results/e2e` |
+| **Live Capture (Pi 4)** | `python bench/bench_live.py --live-seconds 10 --live-device 1 --live-channels 8 --out results/live` |
+| **2-Hour Soak Test** | `python bench/bench_soak.py --soak-minutes 120 --synthetic 10 --out results/soak` |
+| **Master Orchestrator** | `python bench/benchmark_suite.py --manifest data/asr/bench_manifest.jsonl --noise-wav data/bench/noise/<type>.wav --scope both --baselines --seeds 3 --tag paper_eval --out results/full_eval` |
 
 ---
+
+> **Data:** the labelled manifest in the repo is `data/asr/bench_manifest.jsonl`. Real OR noise beds (`data/bench/noise/`) are not recorded yet; without `--noise-wav` the SNR sweeps use synthetic OR-like noise. Mic geometry for simulated audio comes from the production `CircularMicrophoneArray` via `src/common/audio_config.py`, and real array clips get noise mixed in at each SNR of the sweep.
 
 ## 1. Suite Architecture & Runner Hierarchy
 
 To allow rapid feedback during development, isolated stage profiling, and reproducible research benchmarks, the evaluation harness is partitioned into specialized modules:
 
 ```text
-test/
+bench/
 ├── benchmark_suite.py           # Unified Master Orchestrator (100% CLI compatibility)
-└── benchmarks/
-    ├── bench_smoke.py           # Fast CI/CD Smoke Test (< 5s runtime, synthetic audio)
-    ├── bench_ipc.py             # ZeroMQ IPC Transport & Command Dispatcher microbenchmark
-    ├── bench_dsp.py             # Isolated DSP Runner (Beamforming, Denoising, SI-SDR, DOA)
-    ├── bench_nlu.py             # Isolated NLU Runner (SetFit, Slots, Schema, Thread Scaling)
-    ├── bench_asr.py             # Isolated ASR Runner (Vosk Grammar/Open, Whisper, WER)
-    ├── bench_e2e.py             # End-to-End Pipeline (Post-Speech Latency, Ablations, Paired Tests)
-    ├── bench_live.py            # Live Hardware Capture & Real-Time Streaming Verification
-    ├── bench_soak.py            # Multi-hour Stress & Memory Leak Burn-in Test
-    └── common/
-        ├── stats.py             # Bootstrapped CIs, Wilson score, Holm-Bonferroni, Wilcoxon
-        ├── acoustics.py         # Plane-wave circular array simulation, synthetic audio, SI-SDR
-        ├── telemetry.py         # Per-core CPU %, RSS tracking, SoC temp, throttle flags
-        ├── registry.py          # Lazy component factory with load-time and RSS accounting
-        ├── reporting.py         # LaTeX booktabs, Markdown tables, CDF figures, CSV/JSON
-        └── rig.py               # In-process ZeroMQ PUSH/SUB Dispatcher fixture
+├── bench_denoiser_eval.py       # Denoiser variants -> Vosk -> NLU comparison
+├── bench_smoke.py           # Fast CI/CD Smoke Test (< 5s runtime, synthetic audio)
+├── bench_ipc.py             # ZeroMQ IPC Transport & Command Dispatcher microbenchmark
+├── bench_dsp.py             # Isolated DSP Runner (Beamforming, Denoising, SI-SDR, DOA)
+├── bench_nlu.py             # Isolated NLU Runner (SetFit, Slots, Schema, Thread Scaling)
+├── bench_asr.py             # Isolated ASR Runner (Vosk Grammar/Open, Whisper, WER)
+├── bench_e2e.py             # End-to-End Pipeline (Post-Speech Latency, Ablations, Paired Tests)
+├── bench_live.py            # Live Hardware Capture & Real-Time Streaming Verification
+├── bench_soak.py            # Multi-hour Stress & Memory Leak Burn-in Test
+└── common/
+    ├── stats.py             # Bootstrapped CIs, Wilson score, Holm-Bonferroni, Wilcoxon
+    ├── acoustics.py         # Plane-wave circular array simulation, synthetic audio, SI-SDR
+    ├── telemetry.py         # Per-core CPU %, RSS tracking, SoC temp, throttle flags
+    ├── registry.py          # Lazy component factory with load-time and RSS accounting
+    ├── reporting.py         # LaTeX booktabs, Markdown tables, CDF figures, CSV/JSON
+    └── rig.py               # In-process ZeroMQ PUSH/SUB Dispatcher fixture
 ```
 
 ---
@@ -74,10 +76,10 @@ Validates acoustic plane-wave simulation, circular array steering, ZeroMQ dispat
 
 ```bash
 # Standard smoke check (< 5s):
-python test/benchmarks/bench_smoke.py
+python bench/bench_smoke.py
 
 # Include full SetFit neural weight loading:
-python test/benchmarks/bench_smoke.py --with-nlu
+python bench/bench_smoke.py --with-nlu
 ```
 
 ### 3.2 IPC Transport & Dispatcher Microbenchmark (`bench_ipc.py`)
@@ -88,7 +90,7 @@ Evaluates POSIX IPC (`ipc://`), TCP loopback (`tcp://127.0.0.1`), and raw `AF_UN
 * **Malformed Payload Containment:** Sends 8 corrupt envelopes (truncated, bad types, missing keys) and asserts all route to `ERROR` topic with zero leaks.
 
 ```bash
-python test/benchmarks/bench_ipc.py --reps-ipc 500 --out results/ipc
+python bench/bench_ipc.py --reps-ipc 500 --out results/ipc
 ```
 
 ### 3.3 Isolated DSP Benchmark (`bench_dsp.py`)
@@ -101,10 +103,10 @@ Evaluates Delay-and-Sum beamforming (`ref_channel`, `ref_srp_das`, `repo_beamfor
 
 ```bash
 # Synthetic array audio with full SNR sweep:
-python test/benchmarks/bench_dsp.py --synthetic 10 --reps 50 --snr-sweep 20,15,10,5,0
+python bench/bench_dsp.py --synthetic 10 --reps 50 --snr-sweep 20,15,10,5,0
 
 # Real multi-channel manifest and hospital noise:
-python test/benchmarks/bench_dsp.py --manifest data/bench/manifest.jsonl --noise-wav data/noise/or_noise.wav
+python bench/bench_dsp.py --manifest data/asr/bench_manifest.jsonl --noise-wav data/bench/noise/<type>.wav
 ```
 
 ### 3.4 Isolated NLU Benchmark (`bench_nlu.py`)
@@ -114,7 +116,7 @@ Evaluates SetFit intent classification, slot extraction, and schema compliance:
 * **Paired Baseline Test:** Runs Wilcoxon signed-rank test against TF-IDF baseline if `--nlu-train` is provided.
 
 ```bash
-python test/benchmarks/bench_nlu.py --reps-nlu 5 --nlu-thread-sweep --out results/nlu
+python bench/bench_nlu.py --reps-nlu 5 --nlu-thread-sweep --out results/nlu
 ```
 
 ### 3.5 Isolated ASR Benchmark (`bench_asr.py`)
@@ -122,7 +124,7 @@ Evaluates Vosk constrained grammar vs unconstrained open vocabulary:
 * **Metrics:** Real-Time Factor (RTF), finalization latency (ms), and Word Error Rate (WER) with 1,000-sample bootstrap confidence intervals across clean and noisy conditions.
 
 ```bash
-python test/benchmarks/bench_asr.py --manifest data/bench/manifest.jsonl --asrs vosk_grammar,vosk_open
+python bench/bench_asr.py --manifest data/asr/bench_manifest.jsonl --asrs vosk_grammar,vosk_open
 ```
 
 ---
@@ -142,7 +144,7 @@ Streams 0.5 s chunks concurrently through DSP, feeds chunks into ASR, and on the
 * **Statistical Rigor:** Performs paired Wilcoxon signed-rank tests across identical noise seeds with Holm-Bonferroni correction.
 
 ```bash
-python test/benchmarks/bench_e2e.py --synthetic 10 --snr-sweep 15,10,5,0 --out results/e2e
+python bench/bench_e2e.py --synthetic 10 --snr-sweep 15,10,5,0 --out results/e2e
 ```
 
 ### 4.2 Live Hardware Capture (`bench_live.py`)
@@ -152,7 +154,7 @@ Runs directly on the Raspberry Pi 4 equipped with the ReSpeaker 6-mic circular a
 * Automatically writes the raw capture to `live_capture.wav` so the live acoustic session can be replayed offline.
 
 ```bash
-python test/benchmarks/bench_live.py --live-seconds 10 --live-device 1 --live-channels 8
+python bench/bench_live.py --live-seconds 10 --live-device 1 --live-channels 8
 ```
 
 ### 4.3 Multi-Hour Soak & Memory Leak Test (`bench_soak.py`)
@@ -162,19 +164,19 @@ Continuous streaming burn-in test designed to verify clinical reliability over e
 * **Thermal & Hardware Telemetry:** Continuously queries SoC core temperature and `vcgencmd get_throttled` for under-voltage or thermal throttling flags.
 
 ```bash
-python test/benchmarks/bench_soak.py --soak-minutes 120 --synthetic 10 --out results/soak
+python bench/bench_soak.py --soak-minutes 120 --synthetic 10 --out results/soak
 ```
 
 ---
 
-## 5. Master Orchestrator (`test/benchmark_suite.py`)
+## 5. Master Orchestrator (`bench/benchmark_suite.py`)
 
 The root `benchmark_suite.py` orchestrates any combination of stages and generates publication-grade tables and plots:
 
 ```bash
-python test/benchmark_suite.py \
-  --manifest data/bench/manifest.jsonl \
-  --noise-wav data/noise/or_noise.wav \
+python bench/benchmark_suite.py \
+  --manifest data/asr/bench_manifest.jsonl \
+  --noise-wav data/bench/noise/<type>.wav \
   --scope both \
   --baselines \
   --seeds 3 \
