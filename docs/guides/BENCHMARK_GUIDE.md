@@ -15,9 +15,10 @@
 | **IPC Microbenchmark** | `python bench/bench_ipc.py --reps-ipc 500 --out results/ipc` |
 | **DSP Timing + Sim Sanity Check** | `python bench/bench_dsp.py --synthetic 4 --reps 50 --out results/dsp` |
 | **Isolated NLU Sweep** | `python bench/bench_nlu.py --reps-nlu 5 --nlu-thread-sweep --out results/nlu` |
-| **ASR Eval (owned by `src/asr`)** | `python src/asr/scripts/benchmark.py` |
+| **List subsystem benchmarks** | `python bench/subsystems.py` |
+| **ASR Eval (owned by `src/asr`)** | `python bench/subsystems.py asr` |
 | **E2E Pipeline Ablation** | `python bench/bench_e2e.py --synthetic 10 --snr-sweep 15,10,5,0 --out results/e2e` |
-| **Live Capture A/B (Pi 4, owned by `src/dsp`)** | `python3 src/dsp/test/live_dsp_ab_benchmark.py --live-seconds 20 --target-angles 60` |
+| **Live Capture A/B (Pi 4, owned by `src/dsp`)** | `python3 bench/subsystems.py dsp-ab --live-seconds 20 --target-angles 60` |
 | **2-Hour Soak Test** | `python bench/bench_soak.py --soak-minutes 120 --synthetic 10 --out results/soak` |
 | **Master Orchestrator** | `python bench/benchmark_suite.py --manifest data/asr/bench_manifest.jsonl --noise-wav data/bench/noise/<type>.wav --scope both --baselines --seeds 3 --tag paper_eval --out results/full_eval` |
 
@@ -34,6 +35,7 @@ To allow rapid feedback during development, isolated stage profiling, and reprod
 ```text
 bench/
 ├── benchmark_suite.py           # Unified Master Orchestrator (100% CLI compatibility)
+├── subsystems.py            # Pointers to benchmarks owned by subsystems (src/asr, src/dsp)
 ├── bench_denoiser_eval.py       # Denoiser variants -> Vosk -> NLU comparison
 ├── bench_smoke.py           # Fast CI/CD Smoke Test (< 5s runtime, synthetic audio)
 ├── bench_ipc.py             # ZeroMQ IPC Transport & Command Dispatcher microbenchmark
@@ -70,6 +72,8 @@ Every runner checks observed measurements against the formal system budgets defi
 ---
 
 ## 3. Subsystem Benchmark Runners
+
+Benchmarks that a subsystem owns stay next to its code; `bench/subsystems.py` points at them so all of them start from `bench/` (`python bench/subsystems.py` lists them; arguments after the name are passed through). Unit tests need no pointer: `pytest` from the repository root collects `test/` and every `src/<subsystem>/test/`.
 
 ### 3.1 Fast CI/CD Smoke Test (`bench_smoke.py`)
 Validates acoustic plane-wave simulation, circular array steering, ZeroMQ dispatcher round-trip, statistical mathematics, and lexical normalization in **$< 5$ seconds** without requiring soundcards or model weights.
@@ -117,7 +121,7 @@ python bench/bench_nlu.py --reps-nlu 5 --nlu-thread-sweep --out results/nlu
 ```
 
 ### 3.5 ASR Benchmark
-ASR accuracy is measured by the ASR subsystem's own `src/asr/scripts/benchmark.py`: production Vosk config, speaker-clustered bootstrap CIs, grammar leakage check, and the dev, non-command and noise-only clip sets. See `ASR_GUIDE.md`.
+ASR accuracy is measured by the ASR subsystem's own `src/asr/scripts/benchmark.py` (start it with `python bench/subsystems.py asr` or `benchmark_suite.py --stages asr`): production Vosk config, speaker-clustered bootstrap CIs, grammar leakage check, and the dev, non-command and noise-only clip sets. See `ASR_GUIDE.md`.
 
 ---
 
@@ -171,7 +175,7 @@ python bench/benchmark_suite.py \
 ```
 
 ### Key Execution Options:
-* `--stages <dsp,nlu,ipc>`: Comma-separated list of isolated stages to run (default: all three).
+* `--stages <dsp,nlu,ipc,asr>`: Comma-separated list of isolated stages to run (default: `dsp,nlu,ipc`; `asr` runs `src/asr/scripts/benchmark.py`).
 * `--scope <isolated|e2e|both>`: Run isolated subsystem benchmarks, end-to-end pipeline, or both.
 * `--baselines`: Automatically include external comparison engines (`deepfilternet`, `whisper`, `vosk_open`, `tfidf_logreg`).
 * `--seeds <N>`: Number of independent noise realizations and speaker azimuth angles (default: 3).

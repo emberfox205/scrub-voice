@@ -24,9 +24,9 @@ Master orchestrator for research-grade edge benchmarking:
 
 Input: a multichannel WAV, a labelled manifest, or --synthetic N.
 
-Not here: ASR accuracy lives in src/asr/scripts/benchmark.py (production config,
-speaker-clustered CIs, held-out and noise-only sets); live capture A/B runs are in
-src/dsp/test/live_dsp_ab_benchmark.py (canonical AudioStreamer).
+Subsystem-owned benchmarks are reached through bench/subsystems.py: --stages asr
+runs src/asr/scripts/benchmark.py; `python bench/subsystems.py` lists the rest
+(e.g. dsp-ab = src/dsp/test/live_dsp_ab_benchmark.py for live capture A/B).
 
 Examples
 --------
@@ -128,6 +128,7 @@ from bench.bench_e2e import Variant, bench_e2e, make_variants, run_utterance
 from bench.bench_ipc import bench_ipc
 from bench.bench_nlu import bench_nlu
 from bench.bench_soak import bench_soak
+from bench.subsystems import run as run_subsystem
 
 
 def parse_args():
@@ -137,7 +138,7 @@ def parse_args():
         epilog=__doc__,
     )
     p.add_argument("--scope", choices=["isolated", "e2e", "both"], default="both")
-    p.add_argument("--stages", default="dsp,nlu,ipc", help="isolated stages to run (dsp,nlu,ipc)")
+    p.add_argument("--stages", default="dsp,nlu,ipc", help="isolated stages to run (dsp,nlu,ipc; asr runs src/asr/scripts/benchmark.py)")
     p.add_argument("--wav", help="single (multichannel) WAV: latency/RTF only, no labels")
     p.add_argument("--manifest", help="JSONL labelled dataset")
     p.add_argument("--synthetic", type=int, default=0, help="N synthetic speech-like clips")
@@ -304,7 +305,11 @@ def main():
         if "dsp" in args.stages:
             run_stage("dsp", lambda: bench_dsp(args, reg, items, mic_xy, noise))
         if "asr" in args.stages:
-            print("  [!] stage 'asr' moved: run python src/asr/scripts/benchmark.py")
+            # Owned by the ASR subsystem; run it through its pointer (bench/subsystems.py).
+            print("\n [ASR] running src/asr/scripts/benchmark.py (results in src/asr/results/)", flush=True)
+            code = run_subsystem("asr", [])
+            report["stages"]["asr"] = {"status": "PASS" if code == 0 else "ERROR", "exit_code": code,
+                                       "results_dir": "src/asr/results"}
         if "nlu" in args.stages:
             run_stage("nlu", lambda: bench_nlu(args, items))
         if "ipc" in args.stages:
