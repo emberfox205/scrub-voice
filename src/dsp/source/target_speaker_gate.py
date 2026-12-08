@@ -30,6 +30,7 @@ if TYPE_CHECKING:  # keep onnxruntime out of the import path for unit tests
 class _Track:
     ttl: int
     buffer: List[np.ndarray] = field(default_factory=list)
+    frames: List[int] = field(default_factory=list)  # push() frame id of each buffered chunk
     is_doctor: bool = False
     last_score: Optional[float] = None
 
@@ -42,6 +43,7 @@ class Verification:
     is_doctor: bool
     score: float
     audio: List[np.ndarray]  # the chunks that were verified, oldest first
+    frames: List[int]  # push() frame id of each chunk in `audio`
     newly_latched: bool = False  # doctor now, but the track was not latched before this check
 
 
@@ -64,6 +66,7 @@ class TargetSpeakerGate:
         self.verification_chunks = verification_chunks
         self.max_ecapa_per_frame = max_ecapa_per_frame
         self._tracks: Dict[float, _Track] = {}
+        self.frame = 0  # id of the most recent push(); every track's chunk from one push shares it
 
     # ------------------------------------------------------------------ tracks
     @property
@@ -121,27 +124,35 @@ class TargetSpeakerGate:
         `angles` must be the list returned by `update()` for this chunk, and
         `streams` the beamformer output steered at them, in the same order.
         """
+        self.frame += 1
         results: List[Verification] = []
         for angle, stream in zip(angles, streams):
             track = self._tracks.get(angle)
             if track is None:
                 continue
             track.buffer.append(np.asarray(stream, dtype=np.float32).copy())
+            track.frames.append(self.frame)
             if (
                 len(track.buffer) >= self.verification_chunks
                 and len(results) < self.max_ecapa_per_frame
             ):
                 window = track.buffer[-self.verification_chunks:]
+                window_frames = track.frames[-self.verification_chunks:]
                 is_doc, score = self.verifier.verify(np.concatenate(window), self.doctor_embedding)
                 newly = bool(is_doc) and not track.is_doctor
                 track.is_doctor = bool(is_doc)
                 track.last_score = float(score)
                 track.buffer = []
-                results.append(Verification(angle, bool(is_doc), float(score), window, newly))
+                track.frames = []
+                results.append(
+                    Verification(angle, bool(is_doc), float(score), window, window_frames, newly)
+                )
             elif len(track.buffer) > self.verification_chunks:
                 # Deferred by the ECAPA cap: keep only the newest full window.
                 track.buffer = track.buffer[-self.verification_chunks:]
+                track.frames = track.frames[-self.verification_chunks:]
         return results
 
     def reset(self) -> None:
         self._tracks.clear()
+        self.frame = 0

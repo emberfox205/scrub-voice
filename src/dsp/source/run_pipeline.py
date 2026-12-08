@@ -165,6 +165,7 @@ def run_live_pipeline():
                 max_ecapa_per_frame=MAX_ECAPA_PER_FRAME,
             )
             beamformer.reset_state()
+            last_written_frame = 0  # a reflection track can verify the same speech again
 
             while True:
                 chunk = streamer.read_chunk()
@@ -209,8 +210,10 @@ def run_live_pipeline():
                 veri_ms = (time.perf_counter() - t0) * 1000 if results else 0.0
                 for r in results:
                     if r.is_doctor:
-                        for block in r.audio:
-                            doctor_wav.write(block)
+                        for frame, block in zip(r.frames, r.audio):
+                            if frame > last_written_frame:
+                                doctor_wav.write(block)
+                        last_written_frame = max(last_written_frame, r.frames[-1])
                         print(
                             f"[{timestamp}] DOCTOR at {r.angle:.0f}° "
                             f"(Score: {r.score:.3f} >= {verifier.threshold}) ──► 1.5s Audio Extracted"

@@ -111,3 +111,20 @@ def test_relatch_after_rejection_is_newly_latched():
     assert gate.push(gate.update([30.0]), [chunk(1.0)])[0].newly_latched
     assert not gate.push(gate.update([30.0]), [chunk(0.1)])[0].is_doctor
     assert gate.push(gate.update([30.0]), [chunk(1.0)])[0].newly_latched
+
+
+def test_verification_reports_frame_ids_shared_across_tracks():
+    gate, _ = make_gate(verification_chunks=2, max_ecapa_per_frame=2)
+    for _ in range(2):
+        results = gate.push(gate.update([30.0, 170.0]), [chunk(1.0), chunk(1.0)])
+    # A talker and its reflection hold the same speech: same frame ids, so a consumer can dedupe.
+    assert [r.frames for r in results] == [[1, 2], [1, 2]]
+    assert gate.frame == 2
+
+
+def test_deferred_window_keeps_matching_frame_ids():
+    gate, _ = make_gate(verification_chunks=2, max_ecapa_per_frame=1)
+    for _ in range(2):
+        gate.push(gate.update([30.0, 170.0]), [chunk(1.0), chunk(1.0)])
+    results = gate.push(gate.update([30.0, 170.0]), [chunk(1.0), chunk(1.0)])
+    assert [(r.angle, r.frames) for r in results] == [(170.0, [2, 3])]

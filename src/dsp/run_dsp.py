@@ -295,8 +295,16 @@ def run_dsp_service(
             pushed += 1
         return pushed, spent, last_db
 
+    last_sent_frame = 0  # gate frame id of the newest chunk already queued for ASR
+
     def doctor_audio(chunk: np.ndarray) -> tuple[list[np.ndarray], str, float, float]:
-        """Gates 2-4 with the doctor gate. Returns (doctor chunks, status, spatial ms, ECAPA ms)."""
+        """Gates 2-4 with the doctor gate. Returns (doctor chunks, status, spatial ms, ECAPA ms).
+
+        Every chunk carries the gate's frame id, and a frame id is sent to ASR at most once.
+        Two tracks can hold the same speech (the talker and a wall reflection both verify as
+        the doctor), so without this a second track's window would resend audio already sent.
+        """
+        nonlocal last_sent_frame
         t0 = time.perf_counter()
         detected_angles, _ = localizer.localize(chunk)
         angles = gate.update(detected_angles)
@@ -307,15 +315,17 @@ def run_dsp_service(
         results = gate.push(angles, streams)
         t2 = time.perf_counter()
         spatial_ms, ecapa_ms = (t1 - t0) * 1000, ((t2 - t1) * 1000 if results else 0.0)
+
         newly = [r for r in results if r.newly_latched]
         if newly:
-            # First verification of this track: release the whole 1.5 s window that proved it.
-            # (A re-verification of an already latched track releases only the current chunk
-            # below: the earlier chunks of its window were streamed while it was latched.)
+            # First verification of a track: release the part of its 1.5 s window not yet sent.
             best = max(newly, key=lambda r: r.score)
-            return list(best.audio), f"DOCTOR {best.angle:.0f}° verified ({best.score:.2f})", spatial_ms, ecapa_ms
+            out = [a for f, a in zip(best.frames, best.audio) if f > last_sent_frame]
+            last_sent_frame = max(last_sent_frame, best.frames[-1])
+            return out, f"DOCTOR {best.angle:.0f}° verified ({best.score:.2f})", spatial_ms, ecapa_ms
         doc = gate.doctor_angle
-        if doc is not None and doc in angles:
+        if doc is not None and doc in angles and gate.frame > last_sent_frame:
+            last_sent_frame = gate.frame
             return [streams[angles.index(doc)]], f"DOCTOR {doc:.0f}°", spatial_ms, ecapa_ms
         status = "verifying [" + ", ".join(f"{a:.0f}°" for a in angles) + "]"
         if results:
