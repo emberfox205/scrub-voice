@@ -20,6 +20,7 @@ import logging
 import os
 import sys
 import time
+from collections import deque
 from pathlib import Path
 from typing import Optional
 
@@ -107,6 +108,7 @@ def run_dsp_service(
     doctor_gate: bool = False,
     doctor_threshold: float = 0.40,
     doctor_profile: Path = DOCTOR_PROFILE_PATH,
+    frame_budget_ms: float = 400.0,
 ) -> None:
     """Run the DSP streaming loop."""
     logger.info("Initializing DSP subsystems...")
@@ -258,48 +260,107 @@ def run_dsp_service(
                 return denoiser.enhance_chunk(mono_audio)
         return denoiser.enhance(mono_audio)
 
-    def push_chunk(mono_audio: np.ndarray, is_speech: bool, capture_time: float) -> float:
-        """Denoise one 0.5 s mono chunk, push it to ASR, return the dB change."""
-        clean_chunk = denoise(mono_audio, is_speech)
-        rms_in = float(np.sqrt(np.mean(mono_audio**2)))
-        rms_out = float(np.sqrt(np.mean(clean_chunk**2)))
-        header = {"type": "chunk", "capture_time": capture_time}
-        push.send_multipart([orjson.dumps(header), clean_chunk.astype(np.float32).tobytes()])
-        return 20 * np.log10((rms_out + 1e-9) / (rms_in + 1e-9))
+    # Output stage: an ordered queue of ("chunk", audio, is_speech, capture_time)
+    # and ("end",) items. Every frame denoises at least one queued chunk, then
+    # more while the frame stays inside frame_budget_ms. The doctor gate can
+    # release a 1.5 s backlog (3 chunks) at once; denoising all of it in one
+    # frame next to ECAPA would overrun the 500 ms ALSA period on a Pi 4.
+    pending: deque = deque()
+    denoise_est_ms = 0.0
+    stats: dict[str, list[float]] = {"vad": [], "spatial": [], "ecapa": [], "denoise": [], "total": []}
 
-    def doctor_audio(chunk: np.ndarray) -> tuple[list[np.ndarray], str]:
-        """Gate 2-4 with the doctor gate: return the doctor's beamformed chunks (maybe none)."""
+    def drain(frame_start: float) -> tuple[int, float, float]:
+        """Process queued output under the frame budget. Returns (chunks pushed, denoise ms, last dB)."""
+        nonlocal denoise_est_ms
+        pushed, spent, last_db = 0, 0.0, 0.0
+        while pending:
+            if pending[0][0] == "end":
+                pending.popleft()
+                push.send_multipart([orjson.dumps({"type": "end"})])
+                continue
+            elapsed = (time.perf_counter() - frame_start) * 1000
+            if pushed and elapsed + denoise_est_ms > frame_budget_ms:
+                break
+            _, mono_audio, speech, capture_time = pending.popleft()
+            t0 = time.perf_counter()
+            clean_chunk = denoise(mono_audio, speech)
+            ms = (time.perf_counter() - t0) * 1000
+            denoise_est_ms = ms if denoise_est_ms == 0.0 else 0.8 * denoise_est_ms + 0.2 * ms
+            spent += ms
+            rms_in = float(np.sqrt(np.mean(mono_audio**2)))
+            rms_out = float(np.sqrt(np.mean(clean_chunk**2)))
+            last_db = 20 * np.log10((rms_out + 1e-9) / (rms_in + 1e-9))
+            header = {"type": "chunk", "capture_time": capture_time}
+            push.send_multipart([orjson.dumps(header), clean_chunk.astype(np.float32).tobytes()])
+            pushed += 1
+        return pushed, spent, last_db
+
+    def doctor_audio(chunk: np.ndarray) -> tuple[list[np.ndarray], str, float, float]:
+        """Gates 2-4 with the doctor gate. Returns (doctor chunks, status, spatial ms, ECAPA ms)."""
+        t0 = time.perf_counter()
         detected_angles, _ = localizer.localize(chunk)
         angles = gate.update(detected_angles)
         if not angles:
-            return [], "diffuse"
+            return [], "diffuse", (time.perf_counter() - t0) * 1000, 0.0
         streams = beamformer.beamform(chunk, target_angles=angles)
-        verified = [r for r in gate.push(angles, streams) if r.is_doctor]
-        if verified:
-            # Newly verified: release the whole 1.5 s window that proved it.
-            best = max(verified, key=lambda r: r.score)
-            return list(best.audio), f"DOCTOR {best.angle:.0f}° verified ({best.score:.2f})"
+        t1 = time.perf_counter()
+        results = gate.push(angles, streams)
+        t2 = time.perf_counter()
+        spatial_ms, ecapa_ms = (t1 - t0) * 1000, ((t2 - t1) * 1000 if results else 0.0)
+        newly = [r for r in results if r.newly_latched]
+        if newly:
+            # First verification of this track: release the whole 1.5 s window that proved it.
+            # (A re-verification of an already latched track releases only the current chunk
+            # below: the earlier chunks of its window were streamed while it was latched.)
+            best = max(newly, key=lambda r: r.score)
+            return list(best.audio), f"DOCTOR {best.angle:.0f}° verified ({best.score:.2f})", spatial_ms, ecapa_ms
         doc = gate.doctor_angle
         if doc is not None and doc in angles:
-            return [streams[angles.index(doc)]], f"DOCTOR {doc:.0f}°"
-        return [], "verifying [" + ", ".join(f"{a:.0f}°" for a in angles) + "]"
+            return [streams[angles.index(doc)]], f"DOCTOR {doc:.0f}°", spatial_ms, ecapa_ms
+        status = "verifying [" + ", ".join(f"{a:.0f}°" for a in angles) + "]"
+        if results:
+            status += " " + " ".join(f"{r.angle:.0f}°:{r.score:.2f}" for r in results)
+        return [], status, spatial_ms, ecapa_ms
 
     in_speech = False
     silence_chunks = 0
     hangover_silence_chunks = max(1, int(round(silence_hangover_sec / CHUNK_DURATION)))
     chunk_index = 0
 
-    def end_utterance_if_due(reason: str) -> None:
-        """Count one non-speech chunk; after the hangover, send END to ASR."""
+    def end_utterance_if_due() -> bool:
+        """Count one non-speech chunk; after the hangover, queue END for ASR. Returns True if queued."""
         nonlocal in_speech, silence_chunks
         if not in_speech:
-            return
+            return False
         silence_chunks += 1
         if silence_chunks > hangover_silence_chunks:
-            push.send_multipart([orjson.dumps({"type": "end"})])
+            pending.append(("end",))
             in_speech = False
             silence_chunks = 0
-            logger.info(f"Chunk #{chunk_index:04d} | {reason} -> Sent END to ASR (silence >= {silence_hangover_sec:.1f}s)")
+            return True
+        return False
+
+    def log_frame(frame_start: float, t_vad: float, spatial_ms: float, ecapa_ms: float, desc: str) -> None:
+        pushed, denoise_ms, last_db = drain(frame_start)
+        total_ms = (time.perf_counter() - frame_start) * 1000
+        if not desc and not pushed:
+            return  # idle silence: VAD only, kept out of the stats and the log
+        stats["vad"].append(t_vad)
+        stats["total"].append(total_ms)
+        if spatial_ms:
+            stats["spatial"].append(spatial_ms)
+        if ecapa_ms:
+            stats["ecapa"].append(ecapa_ms)
+        if pushed:
+            stats["denoise"].append(denoise_ms)
+        out = f"Pushed {pushed} chunk(s), {last_db:+.1f}dB" if pushed else "nothing pushed"
+        backlog = sum(1 for item in pending if item[0] == "chunk")
+        logger.info(
+            f"Chunk #{chunk_index:04d} | {desc} | VAD {t_vad:.0f} | SPATIAL {spatial_ms:.0f} | "
+            f"ECAPA {ecapa_ms:.0f} | DENOISE {denoise_ms:.0f} | TOTAL {total_ms:.0f}ms"
+            f"{' OVER' if total_ms > CHUNK_DURATION * 1000 else ''} -> {out}"
+            f"{f' (backlog {backlog})' if backlog else ''}"
+        )
 
     try:
         with streamer:
@@ -309,44 +370,45 @@ def run_dsp_service(
                 except EOFError:
                     logger.info("Stream source reached EOF.")
                     if in_speech:
-                        push.send_multipart([orjson.dumps({"type": "end"})])
+                        pending.append(("end",))
                         in_speech = False
+                    while pending:
+                        drain(time.perf_counter())
                     break
 
                 chunk_index += 1
                 capture_time = time.time()
+                frame_start = time.perf_counter()
 
                 # Gate 1: Voice Activity Detection
-                t0 = time.perf_counter()
                 is_speech = vad.is_speech_active(chunk)
-                t_vad = (time.perf_counter() - t0) * 1000
+                t_vad = (time.perf_counter() - frame_start) * 1000
 
                 if gate is not None:
                     # Doctor-gated path: only audio verified as the enrolled doctor reaches ASR.
                     if not is_speech:
                         gate.decay()
-                        end_utterance_if_due(f"VAD: SILENCE ({t_vad:.1f}ms)")
+                        ended = end_utterance_if_due()
+                        log_frame(frame_start, t_vad, 0.0, 0.0, "VAD: SILENCE -> END queued" if ended else "")
                         continue
-                    outputs, gate_desc = doctor_audio(chunk)
-                    if not outputs:
-                        end_utterance_if_due(f"Gate: {gate_desc}")
-                        continue
-                    in_speech = True
-                    silence_chunks = 0
-                    for mono_audio in outputs:
-                        chunk_db = push_chunk(mono_audio, True, capture_time)
-                    logger.info(
-                        f"Chunk #{chunk_index:04d} | VAD: SPEECH ({t_vad:.1f}ms) | Gate: {gate_desc} | "
-                        f"Denoise: {chunk_db:+.1f}dB -> Pushed {len(outputs)} chunk(s) to ASR"
-                    )
+                    outputs, gate_desc, spatial_ms, ecapa_ms = doctor_audio(chunk)
+                    if outputs:
+                        in_speech = True
+                        silence_chunks = 0
+                        pending.extend(("chunk", mono, True, capture_time) for mono in outputs)
+                    elif end_utterance_if_due():
+                        gate_desc += " -> END queued"
+                    log_frame(frame_start, t_vad, spatial_ms, ecapa_ms, f"Gate: {gate_desc}")
                     continue
 
                 vad_status_desc = "SPEECH"
                 if not is_speech:
                     if not in_speech:
+                        log_frame(frame_start, t_vad, 0.0, 0.0, "")
                         continue
                     if silence_chunks + 1 > hangover_silence_chunks:
-                        end_utterance_if_due(f"VAD: SILENCE ({t_vad:.1f}ms)")
+                        end_utterance_if_due()
+                        log_frame(frame_start, t_vad, 0.0, 0.0, f"VAD: SILENCE -> END queued (silence >= {silence_hangover_sec:.1f}s)")
                         continue
                     # Within silence hangover window: keep utterance alive and stream audio chunk
                     silence_chunks += 1
@@ -356,6 +418,7 @@ def run_dsp_service(
                     silence_chunks = 0
 
                 # Gate 2 & Mod 3: Spatial Localizer & DAS Beamformer
+                t0 = time.perf_counter()
                 angle_desc = "omni"
                 if use_spatial and localizer is not None and beamformer is not None:
                     detected_angles, _ = localizer.localize(chunk)
@@ -367,12 +430,11 @@ def run_dsp_service(
                         mono_audio = vad.select_reference_channel(chunk)
                 else:
                     mono_audio = vad.select_reference_channel(chunk)
+                spatial_ms = (time.perf_counter() - t0) * 1000 if use_spatial else 0.0
 
-                # Mod 4: Neural Denoiser
-                chunk_db = push_chunk(mono_audio, is_speech, capture_time)
-                logger.info(
-                    f"Chunk #{chunk_index:04d} | VAD: {vad_status_desc} ({t_vad:.1f}ms) | Angle: {angle_desc} | Denoise: {chunk_db:+.1f}dB -> Pushed 8000 samples to ASR"
-                )
+                # Mod 4: Neural Denoiser (in drain)
+                pending.append(("chunk", mono_audio, is_speech, capture_time))
+                log_frame(frame_start, t_vad, spatial_ms, 0.0, f"VAD: {vad_status_desc} | Angle: {angle_desc}")
 
     except KeyboardInterrupt:
         logger.info("DSP service interrupted by user.")
@@ -384,7 +446,26 @@ def run_dsp_service(
                 pass
         push.close(linger=500)
         context.term()
+        _log_latency_summary(stats, frame_budget_ms)
         logger.info("DSP service stopped.")
+
+
+def _log_latency_summary(stats: dict[str, list[float]], frame_budget_ms: float) -> None:
+    """One table of per-stage latency at shutdown, for dry runs on the Pi."""
+    if not stats["total"]:
+        return
+    deadline = CHUNK_DURATION * 1000
+    logger.info(f"Latency summary over {len(stats['total'])} active frames (budget {frame_budget_ms:.0f} ms, deadline {deadline:.0f} ms):")
+    for name, values in stats.items():
+        if not values:
+            continue
+        arr = np.asarray(values)
+        logger.info(
+            f"  {name:<8} n={arr.size:<5} mean={arr.mean():6.1f}  p50={np.percentile(arr, 50):6.1f}  "
+            f"p95={np.percentile(arr, 95):6.1f}  max={arr.max():6.1f} ms"
+        )
+    misses = int(np.sum(np.asarray(stats["total"]) > deadline))
+    logger.info(f"  frames over {deadline:.0f} ms: {misses}/{len(stats['total'])}")
 
 
 def main() -> None:
@@ -482,6 +563,12 @@ def main() -> None:
     )
     parser.add_argument("--doctor-threshold", type=float, default=0.40, help="ECAPA cosine threshold for the doctor gate")
     parser.add_argument("--doctor-profile", type=Path, default=DOCTOR_PROFILE_PATH, help="Doctor embedding (.npy)")
+    parser.add_argument(
+        "--frame-budget-ms",
+        type=float,
+        default=400.0,
+        help="Per-frame processing budget; queued denoising beyond it is deferred to later frames (default 400)",
+    )
     parser.set_defaults(denoise=True, spatial=True, realtime=True, continuous_slope=False, snr_blend=False)
 
     args = parser.parse_args()
@@ -508,6 +595,7 @@ def main() -> None:
         doctor_gate=args.doctor_gate,
         doctor_threshold=args.doctor_threshold,
         doctor_profile=args.doctor_profile,
+        frame_budget_ms=args.frame_budget_ms,
     )
 
 

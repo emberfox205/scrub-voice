@@ -42,6 +42,7 @@ class Verification:
     is_doctor: bool
     score: float
     audio: List[np.ndarray]  # the chunks that were verified, oldest first
+    newly_latched: bool = False  # doctor now, but the track was not latched before this check
 
 
 class TargetSpeakerGate:
@@ -132,10 +133,11 @@ class TargetSpeakerGate:
             ):
                 window = track.buffer[-self.verification_chunks:]
                 is_doc, score = self.verifier.verify(np.concatenate(window), self.doctor_embedding)
+                newly = bool(is_doc) and not track.is_doctor
                 track.is_doctor = bool(is_doc)
                 track.last_score = float(score)
                 track.buffer = []
-                results.append(Verification(angle, bool(is_doc), float(score), window))
+                results.append(Verification(angle, bool(is_doc), float(score), window, newly))
             elif len(track.buffer) > self.verification_chunks:
                 # Deferred by the ECAPA cap: keep only the newest full window.
                 track.buffer = track.buffer[-self.verification_chunks:]

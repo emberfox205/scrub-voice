@@ -93,3 +93,21 @@ def test_doctor_latch_clears_when_track_expires():
     assert gate.doctor_angle == 90.0
     gate.decay()
     assert gate.doctor_angle is None
+
+
+def test_reverification_of_latched_track_is_not_newly_latched():
+    gate, _ = make_gate(verification_chunks=2)
+    results = []
+    for _ in range(2):
+        results = gate.push(gate.update([30.0]), [chunk(1.0)])
+    assert results[0].is_doctor and results[0].newly_latched
+    for _ in range(2):
+        results = gate.push(gate.update([30.0]), [chunk(1.0)])
+    assert results[0].is_doctor and not results[0].newly_latched
+
+
+def test_relatch_after_rejection_is_newly_latched():
+    gate, _ = make_gate(verification_chunks=1)
+    assert gate.push(gate.update([30.0]), [chunk(1.0)])[0].newly_latched
+    assert not gate.push(gate.update([30.0]), [chunk(0.1)])[0].is_doctor
+    assert gate.push(gate.update([30.0]), [chunk(1.0)])[0].newly_latched
