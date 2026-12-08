@@ -105,7 +105,7 @@ scrub-voice/
 A file is named `test_*.py` only if pytest should run it.
 
 * **`test/`** (pytest, fast, no microphone): `unit/<subsystem>/` for isolated logic, `integration/` for tests that start sockets, processes or the simulator, `support/` for helpers tests import, `conftest.py` for markers. Run: `uv run pytest`, or `uv run pytest -m "not slow and not integration"` for a quick pass.
-* **`bench/`**: benchmark runners (`bench_smoke.py`, `bench_ipc.py`, `bench_dsp.py`, `bench_nlu.py`, `bench_asr.py`, `bench_e2e.py`, `bench_live.py`, `bench_soak.py`, `bench_denoiser_eval.py`, `benchmark_suite.py`) and `common/`. Outputs go to `results/<stage>/` (gitignored). See `BENCHMARK_GUIDE.md`.
+* **`bench/`**: benchmark runners (`bench_smoke.py`, `bench_ipc.py`, `bench_dsp.py`, `bench_nlu.py`, `bench_e2e.py`, `bench_soak.py`, `bench_denoiser_eval.py`, `benchmark_suite.py`) and `common/`. Outputs go to `results/<stage>/` (gitignored). See `BENCHMARK_GUIDE.md`.
 * **`tools/`**: scripts a person runs: `record_audio.py`, `dsp_listen.py`, `asr_audio.py`, `monitor_prompt.py`, `mock_publisher.py`, `nlu_edge_check.py`, `diag/vision/grasp_lab.py`.
 * **`src/<subsystem>/test/`**: each subsystem's own tests and hardware scripts stay with the subsystem and are owned by it. pytest collects them through `testpaths`.
 * **Shared constants:** `src/common/audio_config.py` (device, sample rate, chunk, mic geometry, thresholds). Used by `test/`, `bench/`, `tools/`; production code keeps its own values.

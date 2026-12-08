@@ -8,30 +8,25 @@
 #   python bench/benchmark_suite.py --manifest data/bench/manifest.jsonl \
 #       --noise-wav data/noise/or_noise.wav --scope both --baselines --seeds 3 --out results/full_eval
 #
-#   # 3. Live 10-second real-time capture from ReSpeaker 6-mic array on Pi 4:
-#   python bench/benchmark_suite.py --mode live --live-seconds 10 --live-device 1 --live-channels 8
-#
-#   # 4. Multi-hour soak & memory leak test (120 minutes):
+#   # 3. Multi-hour soak & memory leak test (120 minutes):
 #   python bench/benchmark_suite.py --synthetic 10 --scope isolated --stages ipc --soak-minutes 120
 # ==============================================================================
 """SCRUB-VOICE Benchmark Suite (Raspberry Pi 4 / ARM64 edge evaluation).
 
 Master orchestrator for research-grade edge benchmarking:
-  DSP   beamforming (DOA error, SI-SDR gain, RTF) and denoising (SI-SDR, STOI, RTF)
-  ASR   WER with bootstrap CI, RTF, post-speech finalize latency
+  DSP   per-stage timing (RTF) + a simulation sanity check (wiring only, not a result)
   NLU   intent accuracy, slot match, OOD false-accept rate (Wilson CIs), latency, thread scaling
   IPC   ZeroMQ transport vs raw UNIX sockets, dispatcher round trip,
         HWM burst behaviour, malformed-payload resilience
   E2E   streaming pipeline, post-speech latency decomposed per stage, SNR sweeps, ablations,
         head-to-head baselines (same hardware, same data), paired significance tests
-  LIVE  real-time capture from the mic array for N seconds, with per-chunk deadline tracking
   SOAK  long-run stress test for RSS memory leak drift and latency drift
 
-Modes
------
-  --mode wav   (default) offline: multichannel WAV, a labelled manifest, or --synthetic N
-  --mode live  Raspberry Pi + array mic: records --live-seconds (default 10) while processing
-               the stream in real time, saves the capture, then runs the offline stages on it
+Input: a multichannel WAV, a labelled manifest, or --synthetic N.
+
+Not here: ASR accuracy lives in src/asr/scripts/benchmark.py (production config,
+speaker-clustered CIs, held-out and noise-only sets); live capture A/B runs are in
+src/dsp/test/live_dsp_ab_benchmark.py (canonical AudioStreamer).
 
 Examples
 --------
@@ -128,11 +123,9 @@ from bench.common.stats import (
 from bench.common.telemetry import ResourceSampler, get_rss_mb, hw_info
 
 # Modular stage runners
-from bench.bench_asr import bench_asr
 from bench.bench_dsp import bench_dsp
 from bench.bench_e2e import Variant, bench_e2e, make_variants, run_utterance
 from bench.bench_ipc import bench_ipc
-from bench.bench_live import bench_live
 from bench.bench_nlu import bench_nlu
 from bench.bench_soak import bench_soak
 
@@ -143,14 +136,14 @@ def parse_args():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    p.add_argument("--mode", choices=["wav", "live"], default="wav")
     p.add_argument("--scope", choices=["isolated", "e2e", "both"], default="both")
-    p.add_argument("--stages", default="dsp,asr,nlu,ipc", help="isolated stages to run")
+    p.add_argument("--stages", default="dsp,nlu,ipc", help="isolated stages to run (dsp,nlu,ipc)")
     p.add_argument("--wav", help="single (multichannel) WAV: latency/RTF only, no labels")
     p.add_argument("--manifest", help="JSONL labelled dataset")
     p.add_argument("--synthetic", type=int, default=0, help="N synthetic speech-like clips")
     p.add_argument("--noise-wav", help="real OR noise recording used for SNR sweeps")
-    p.add_argument("--snr-sweep", default="20,15,10,5,0")
+    p.add_argument("--snr-sweep", default="20,15,10,5,0", help="E2E SNR conditions")
+    p.add_argument("--sim-snr", type=float, default=10.0, help="SNR of the DSP sanity-check scenes")
     p.add_argument("--seeds", type=int, default=3)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--max-items", type=int, default=0)
@@ -192,19 +185,13 @@ def parse_args():
     p.add_argument("--cpu-affinity", help="e.g. 0,1,2,3")
     p.add_argument("--vad-hangover-ms", type=float, default=0.0, help="add constant VAD hangover to E2E")
     p.add_argument("--no-dispatcher", action="store_true")
-    p.add_argument("--stoi", action="store_true", help="compute STOI (needs pystoi)")
     p.add_argument("--soak-minutes", type=float, default=0.0)
-    p.add_argument("--live-seconds", type=float, default=10.0)
-    p.add_argument("--live-device")
-    p.add_argument("--live-channels", type=int, default=8)
     p.add_argument("--out", "--output-dir", default=str(REPO_ROOT / "results"), help="Output directory")
     p.add_argument("--tag", default="")
     a = p.parse_args()
     a.mic_idx = [int(x) for x in a.mic_channels.split(",")]
     for k in ("beamformers", "denoisers", "asrs", "stages"):
         setattr(a, k, [s for s in getattr(a, k).split(",") if s])
-    if a.live_device is not None and a.live_device.isdigit():
-        a.live_device = int(a.live_device)
     return a
 
 
@@ -261,7 +248,7 @@ def main():
     outdir = Path(args.out) / (f"bench_{time.strftime('%Y%m%d_%H%M%S')}" + (f"_{args.tag}" if args.tag else ""))
     outdir.mkdir(parents=True, exist_ok=True)
 
-    print("*" * 72 + f"\n SCRUB-VOICE BENCHMARK | mode={args.mode} scope={args.scope}\n Host: {platform.platform()}\n" + "*" * 72)
+    print("*" * 72 + f"\n SCRUB-VOICE BENCHMARK | scope={args.scope}\n Host: {platform.platform()}\n" + "*" * 72)
     report: Dict[str, Any] = {
         "timestamp": time.time(),
         "args": {k: v for k, v in vars(args).items()},
@@ -302,7 +289,7 @@ def main():
     need_rig = (
         nlu is not None
         and not args.no_dispatcher
-        and (args.scope in ("e2e", "both") or args.mode == "live" or args.soak_minutes)
+        and (args.scope in ("e2e", "both") or args.soak_minutes)
     )
     if need_rig:
         try:
@@ -310,23 +297,14 @@ def main():
         except Exception as e:
             print(f"  [!] dispatcher rig unavailable ({e}); IPC leg excluded from E2E.")
 
-    if args.mode == "live":
-        run_stage("live", lambda: bench_live(args, reg, nlu, rig, mic_xy, outdir))
-        cap = outdir / "live_capture.wav"
-        if cap.exists():
-            args.wav = str(cap)
-            items = items + build_items(
-                argparse.Namespace(**{**vars(args), "manifest": None, "synthetic": 0, "max_items": 0}), rng
-            )
-
     if not items and (args.scope != "isolated" or "dsp" in args.stages):
         print("  [!] no audio supplied (--manifest / --wav / --synthetic N): DSP uses synthetic stream, accuracy stages skipped.")
 
     if args.scope in ("isolated", "both"):
         if "dsp" in args.stages:
-            run_stage("dsp", lambda: bench_dsp(args, reg, items, mic_xy, noise, snrs))
+            run_stage("dsp", lambda: bench_dsp(args, reg, items, mic_xy, noise))
         if "asr" in args.stages:
-            run_stage("asr", lambda: bench_asr(args, reg, items, mic_xy, noise, snrs))
+            print("  [!] stage 'asr' moved: run python src/asr/scripts/benchmark.py")
         if "nlu" in args.stages:
             run_stage("nlu", lambda: bench_nlu(args, items))
         if "ipc" in args.stages:

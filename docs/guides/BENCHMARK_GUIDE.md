@@ -13,15 +13,17 @@
 | **Fast CI/CD Smoke (< 5s)** | `python bench/bench_smoke.py` |
 | **Smoke + SetFit Weights** | `python bench/bench_smoke.py --with-nlu` |
 | **IPC Microbenchmark** | `python bench/bench_ipc.py --reps-ipc 500 --out results/ipc` |
-| **Isolated DSP Sweep** | `python bench/bench_dsp.py --synthetic 10 --reps 50 --snr-sweep 20,15,10,5,0 --out results/dsp` |
+| **DSP Timing + Sim Sanity Check** | `python bench/bench_dsp.py --synthetic 4 --reps 50 --out results/dsp` |
 | **Isolated NLU Sweep** | `python bench/bench_nlu.py --reps-nlu 5 --nlu-thread-sweep --out results/nlu` |
-| **Isolated ASR Eval** | `python bench/bench_asr.py --manifest data/asr/bench_manifest.jsonl --asrs vosk_grammar,vosk_open --out results/asr` |
+| **ASR Eval (owned by `src/asr`)** | `python src/asr/scripts/benchmark.py` |
 | **E2E Pipeline Ablation** | `python bench/bench_e2e.py --synthetic 10 --snr-sweep 15,10,5,0 --out results/e2e` |
-| **Live Capture (Pi 4)** | `python bench/bench_live.py --live-seconds 10 --live-device 1 --live-channels 8 --out results/live` |
+| **Live Capture A/B (Pi 4, owned by `src/dsp`)** | `python3 src/dsp/test/live_dsp_ab_benchmark.py --live-seconds 20 --target-angles 60` |
 | **2-Hour Soak Test** | `python bench/bench_soak.py --soak-minutes 120 --synthetic 10 --out results/soak` |
 | **Master Orchestrator** | `python bench/benchmark_suite.py --manifest data/asr/bench_manifest.jsonl --noise-wav data/bench/noise/<type>.wav --scope both --baselines --seeds 3 --tag paper_eval --out results/full_eval` |
 
 ---
+
+> **What is a result and what is not:** the simulated array (`common/acoustics.py`) is anechoic, uses the same array model as the localizer, and adds spatially white noise. Use it only to check wiring (geometry, steering, signs) and for timing. DSP quality for a report or paper comes from real recordings, scored through WER and command accuracy in `bench_e2e.py` (see `docs/reports/` for the evaluation plan). Components labelled `repo_*` are always the repo code: if one cannot be built it is skipped and listed, never replaced by a baseline.
 
 > **Data:** the labelled manifest in the repo is `data/asr/bench_manifest.jsonl`. Real OR noise beds (`data/bench/noise/`) are not recorded yet; without `--noise-wav` the SNR sweeps use synthetic OR-like noise. Mic geometry for simulated audio comes from the production `CircularMicrophoneArray` via `src/common/audio_config.py`, and real array clips get noise mixed in at each SNR of the sweep.
 
@@ -35,11 +37,9 @@ bench/
 ├── bench_denoiser_eval.py       # Denoiser variants -> Vosk -> NLU comparison
 ├── bench_smoke.py           # Fast CI/CD Smoke Test (< 5s runtime, synthetic audio)
 ├── bench_ipc.py             # ZeroMQ IPC Transport & Command Dispatcher microbenchmark
-├── bench_dsp.py             # Isolated DSP Runner (Beamforming, Denoising, SI-SDR, DOA)
+├── bench_dsp.py             # DSP stage timing (RTF) + simulation sanity check
 ├── bench_nlu.py             # Isolated NLU Runner (SetFit, Slots, Schema, Thread Scaling)
-├── bench_asr.py             # Isolated ASR Runner (Vosk Grammar/Open, Whisper, WER)
 ├── bench_e2e.py             # End-to-End Pipeline (Post-Speech Latency, Ablations, Paired Tests)
-├── bench_live.py            # Live Hardware Capture & Real-Time Streaming Verification
 ├── bench_soak.py            # Multi-hour Stress & Memory Leak Burn-in Test
 └── common/
     ├── stats.py             # Bootstrapped CIs, Wilson score, Holm-Bonferroni, Wilcoxon
@@ -59,11 +59,11 @@ Every runner checks observed measurements against the formal system budgets defi
 | Metric | Budget | Description | Validated By |
 | :--- | :--- | :--- | :--- |
 | **DSP RTF (p95)** | $\le 0.50$ | Real-time factor per 0.5 s audio chunk | `bench_dsp`, `bench_e2e` |
-| **ASR Finalize** | $\le 150\text{ ms}$ | Time from end-of-speech to final transcript | `bench_asr`, `bench_e2e` |
+| **ASR Finalize** | $\le 150\text{ ms}$ | Time from end-of-speech to final transcript | `src/asr/scripts/benchmark.py`, `bench_e2e` |
 | **NLU Latency** | $\le 180\text{ ms}$ (Pi 4) | Embedding + SetFit classification + slot extraction | `bench_nlu`, `bench_e2e` |
 | **IPC Transit** | $\le 5.0\text{ ms}$ | ZeroMQ PUSH $\rightarrow$ PULL one-way transit | `bench_ipc` |
 | **Dispatcher Round-Trip** | $\le 5.0\text{ ms}$ | NLU PUSH $\rightarrow$ Command Bus PUB | `bench_ipc`, `bench_e2e` |
-| **E2E Post-Speech** | $\le 500\text{ ms}$ | Last chunk DSP + ASR finalize + NLU + IPC | `bench_e2e`, `bench_live` |
+| **E2E Post-Speech** | $\le 500\text{ ms}$ | Last chunk DSP + ASR finalize + NLU + IPC | `bench_e2e` |
 | **Peak Memory (RSS)** | $\le 800\text{ MB}$ | Total system resident memory footprint | `bench_soak`, `benchmark_suite` |
 | **Memory Leak Drift** | $< 5.0\text{ MB/h}$ | Linear regression slope over process RSS | `bench_soak` |
 
@@ -93,20 +93,17 @@ Evaluates POSIX IPC (`ipc://`), TCP loopback (`tcp://127.0.0.1`), and raw `AF_UN
 python bench/bench_ipc.py --reps-ipc 500 --out results/ipc
 ```
 
-### 3.3 Isolated DSP Benchmark (`bench_dsp.py`)
-Evaluates Delay-and-Sum beamforming (`ref_channel`, `ref_srp_das`, `repo_beamformer`) and neural denoising (`passthrough`, `spectral_gate`, `repo_denoiser`):
-* **Streaming Timing:** Chunks audio into 0.5 s frames; calculates RTF, deadline miss rate (RTF $> 1.0$), and CPU-to-wall core utilization.
-* **Quality Metrics:**
-  * $\Delta$SI-SDR improvement (dB) over reference microphone.
-  * Short-Time Objective Intelligibility (STOI, if `pystoi` is installed).
-  * Direction of Arrival (DOA) error in degrees and % within $15^\circ$.
+### 3.3 DSP Benchmark (`bench_dsp.py`)
+Two parts, for the beamformers (`ref_channel`, `ref_srp_das`, `repo_beamformer`) and denoisers (`passthrough`, `spectral_gate`, `noisereduce`, `deepfilternet`, `repo_denoiser`):
+* **Stage timing (reportable on the Pi 4):** chunks audio into 0.5 s frames; reports latency, RTF p95/p99, deadline miss rate (RTF $> 1.0$) and CPU-to-wall ratio.
+* **Simulation sanity check (not a result):** one simulated scene per clip at `--sim-snr` (default 10 dB). Each beamformer must find the source within $15^\circ$ and improve SI-SDR; denoisers are reset between clips. A FAIL here means a wiring bug, such as a mirrored array.
 
 ```bash
-# Synthetic array audio with full SNR sweep:
-python bench/bench_dsp.py --synthetic 10 --reps 50 --snr-sweep 20,15,10,5,0
+# Timing + sanity check, no data needed:
+python bench/bench_dsp.py --synthetic 4 --reps 50
 
-# Real multi-channel manifest and hospital noise:
-python bench/bench_dsp.py --manifest data/asr/bench_manifest.jsonl --noise-wav data/bench/noise/<type>.wav
+# Timing on a real 6-channel capture (sanity check off):
+python bench/bench_dsp.py --wav capture_6ch.wav --synthetic 0 --reps 200
 ```
 
 ### 3.4 Isolated NLU Benchmark (`bench_nlu.py`)
@@ -119,13 +116,8 @@ Evaluates SetFit intent classification, slot extraction, and schema compliance:
 python bench/bench_nlu.py --reps-nlu 5 --nlu-thread-sweep --out results/nlu
 ```
 
-### 3.5 Isolated ASR Benchmark (`bench_asr.py`)
-Evaluates Vosk constrained grammar vs unconstrained open vocabulary:
-* **Metrics:** Real-Time Factor (RTF), finalization latency (ms), and Word Error Rate (WER) with 1,000-sample bootstrap confidence intervals across clean and noisy conditions.
-
-```bash
-python bench/bench_asr.py --manifest data/asr/bench_manifest.jsonl --asrs vosk_grammar,vosk_open
-```
+### 3.5 ASR Benchmark
+ASR accuracy is measured by the ASR subsystem's own `src/asr/scripts/benchmark.py`: production Vosk config, speaker-clustered bootstrap CIs, grammar leakage check, and the dev, non-command and noise-only clip sets. See `ASR_GUIDE.md`.
 
 ---
 
@@ -134,7 +126,8 @@ python bench/bench_asr.py --manifest data/asr/bench_manifest.jsonl --asrs vosk_g
 ### 4.1 End-to-End Pipeline & Ablation Matrix (`bench_e2e.py`)
 Streams 0.5 s chunks concurrently through DSP, feeds chunks into ASR, and on the final chunk triggers ASR finalization, NLU classification, and Dispatcher round-trip:
 * **Ablation Variants:**
-  * `ours`: DAS beamformer + Stateful DuoFilter + Vosk grammar + SetFit
+  * `ours`: DAS beamformer + Stateful DuoFilter + production Vosk config + SetFit
+  * `base_spectral_gate`: DAS beamformer + classical spectral gate
   * `ablate_no_dsp`: Raw Mic 0 + Passthrough + Vosk grammar + SetFit
   * `ablate_bf_only`: DAS beamformer + Passthrough + Vosk grammar + SetFit
   * `ablate_dn_only`: Raw Mic 0 + Stateful DuoFilter + Vosk grammar + SetFit
@@ -147,15 +140,8 @@ Streams 0.5 s chunks concurrently through DSP, feeds chunks into ASR, and on the
 python bench/bench_e2e.py --synthetic 10 --snr-sweep 15,10,5,0 --out results/e2e
 ```
 
-### 4.2 Live Hardware Capture (`bench_live.py`)
-Runs directly on the Raspberry Pi 4 equipped with the ReSpeaker 6-mic circular array:
-* Opens `sounddevice.InputStream` for `--live-seconds` (default 10 s).
-* Processes 0.5 s frames in real time, asserting queue backlog $\le 1$ and zero input buffer overflows.
-* Automatically writes the raw capture to `live_capture.wav` so the live acoustic session can be replayed offline.
-
-```bash
-python bench/bench_live.py --live-seconds 10 --live-device 1 --live-channels 8
-```
+### 4.2 Live Hardware Capture
+Live capture and A/B comparison of DSP variants on one real recording is done by `src/dsp/test/live_dsp_ab_benchmark.py`, which uses the canonical `AudioStreamer`. Its 6-channel capture can then be fed to `bench_dsp.py --wav` (timing) or added to a manifest for `bench_e2e.py`.
 
 ### 4.3 Multi-Hour Soak & Memory Leak Test (`bench_soak.py`)
 Continuous streaming burn-in test designed to verify clinical reliability over extended surgical durations:
@@ -185,7 +171,7 @@ python bench/benchmark_suite.py \
 ```
 
 ### Key Execution Options:
-* `--stages <dsp,asr,nlu,ipc>`: Comma-separated list of isolated stages to run (default: `all`).
+* `--stages <dsp,nlu,ipc>`: Comma-separated list of isolated stages to run (default: all three).
 * `--scope <isolated|e2e|both>`: Run isolated subsystem benchmarks, end-to-end pipeline, or both.
 * `--baselines`: Automatically include external comparison engines (`deepfilternet`, `whisper`, `vosk_open`, `tfidf_logreg`).
 * `--seeds <N>`: Number of independent noise realizations and speaker azimuth angles (default: 3).
@@ -221,8 +207,8 @@ One utterance per line:
 ```
 
 - `audio` is resolved relative to the manifest and resampled to 16 kHz.
-- **Mono clean audio** triggers far-field plane-wave circular array simulation (`--mic-radius`, default `0.043 m`, `diffuse_ratio` default `0.5` + directional interferer 60°–300° away), providing ground truth for SI-SDR and DOA.
-- **Multichannel audio** is treated as a real array recording (no SNR sweep or clean reference; latency, WER, and NLU metrics apply).
+- **Mono clean audio** triggers far-field plane-wave circular array simulation (`--mic-radius`, default `0.043 m`, `diffuse_ratio` default `0.5` + directional interferer 60°–300° away), providing ground truth for the DSP sanity check (wiring only, not a quality result).
+- **Multichannel audio** is treated as a real array recording: no clean reference, so latency, WER and NLU metrics apply. In E2E SNR conditions, noise is mixed in on top of the recording, so the labelled SNR is an upper bound.
 - `status` is `EXECUTE` or `OUT-OF-DOMAIN` (OOD items are scored on rejection).
 
 ### 7.2 Plugin Contract & Statistical Methodology

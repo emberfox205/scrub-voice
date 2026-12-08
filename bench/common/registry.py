@@ -70,7 +70,7 @@ class RefChannel:
 
 
 class RefBeamformer:
-    """Reference SRP-PHAT DOA + frequency-domain delay-and-sum (numpy baseline and fallback)."""
+    """Reference SRP-PHAT DOA + frequency-domain delay-and-sum (numpy baseline)."""
     name = "ref_srp_das"
 
     def __init__(self, mic_xy: np.ndarray, fs: int, n_angles: int = 72, fmin: float = 300.0, fmax: float = 4000.0, fstep: int = 4):
@@ -220,6 +220,31 @@ class WhisperASR:
         return " ".join(s.text for s in segs)
 
 
+class ProductionASR:
+    """The ASR setup the pipeline runs (asr.bench_configs.PRODUCTION_CONFIG)."""
+    name = "repo_asr"
+
+    def __init__(self):
+        import sys
+        src_dir = str(Path(__file__).resolve().parents[2] / "src")
+        if src_dir not in sys.path:
+            sys.path.insert(0, src_dir)  # the asr package imports itself as `asr.*`
+        from asr.bench_configs import CONFIGS, PRODUCTION_CONFIG
+        self.engine, self.config, self.buf = CONFIGS[PRODUCTION_CONFIG](), PRODUCTION_CONFIG, []
+
+    def reset(self):
+        self.buf = []
+
+    def accept(self, chunk: np.ndarray):
+        c = np.asarray(chunk, np.float32)
+        self.buf.append(c)
+        self.engine.accept_chunk(c)
+
+    def finalize(self) -> str:
+        audio = np.concatenate(self.buf) if self.buf else np.zeros(1, np.float32)
+        return self.engine.finish(audio).text
+
+
 class RepoNLU:
     name = "repo_setfit"
 
@@ -296,30 +321,29 @@ class Registry:
             if name == "repo_beamformer":
                 if name in self.plugins:
                     return PluginBeamformer(self._plugin(name))
-                # Automatic fallback to repo DASBeamformer + SRPLocalizer
-                try:
-                    from src.dsp.source.beamformer import DASBeamformer
-                    from src.dsp.source.circuit_framing_config import AudioFramingConfig, CircularMicrophoneArray
-                    from src.dsp.source.localizer import SRPLocalizer
+                # The repo SRPLocalizer + DASBeamformer. No silent fallback: if they
+                # cannot be built, this component is skipped and reported, so a row
+                # labelled repo_beamformer is always the repo code.
+                from src.dsp.source.beamformer import DASBeamformer
+                from src.dsp.source.circuit_framing_config import AudioFramingConfig, CircularMicrophoneArray
+                from src.dsp.source.localizer import SRPLocalizer
 
-                    class BuiltinDASAdapter:
-                        def __init__(self, mic_xy: np.ndarray, sr: int):
-                            geometry = CircularMicrophoneArray()
-                            framing = AudioFramingConfig(sample_rate=sr)
-                            self.localizer = SRPLocalizer(geometry=geometry, framing=framing, max_sources=3)
-                            self.beamformer = DASBeamformer(geometry=geometry, framing=framing)
+                class BuiltinDASAdapter:
+                    def __init__(self, sr: int):
+                        geometry = CircularMicrophoneArray()
+                        framing = AudioFramingConfig(sample_rate=sr)
+                        self.localizer = SRPLocalizer(geometry=geometry, framing=framing, max_sources=3)
+                        self.beamformer = DASBeamformer(geometry=geometry, framing=framing)
 
-                        def process(self, x: np.ndarray, sr: int = 16000):
-                            angles, _ = self.localizer.localize(x)
-                            az = float(angles[0]) if angles else 0.0
-                            y = self.beamformer.beamform(x, target_angles=az)
-                            if isinstance(y, list):
-                                y = y[0]
-                            return y, (angles[0] if angles else None)
+                    def process(self, x: np.ndarray, sr: int = 16000):
+                        angles, _ = self.localizer.localize(x)
+                        az = float(angles[0]) if angles else 0.0
+                        y = self.beamformer.beamform(x, target_angles=az)
+                        if isinstance(y, list):
+                            y = y[0]
+                        return y, (angles[0] if angles else None)
 
-                    return BuiltinDASAdapter(self.mic_xy, a.sr)
-                except Exception:
-                    return RefBeamformer(self.mic_xy, a.sr)
+                return BuiltinDASAdapter(a.sr)
         elif kind == "dn":
             if name == "passthrough":
                 return Passthrough()
@@ -345,21 +369,16 @@ class Registry:
             if name == "repo_denoiser":
                 if name in self.plugins:
                     return PluginDenoiser(self._plugin(name))
-                # Fallback to repo DuoFilter (direct ONNX SM-DM output)
-                try:
-                    from src.dsp.denoise.stateful_onnx.duofilter_streaming_denoiser import DuoFilterStreamingDenoiser
-                    return PluginDenoiser(DuoFilterStreamingDenoiser(), name="repo_denoiser")
-                except Exception:
-                    try:
-                        from src.dsp.denoise.stateless_onnx.stateless_duofilter_denoiser import DuoFilterDenoiser
-                        return PluginDenoiser(DuoFilterDenoiser(continuous_slope=True), name="repo_denoiser")
-                    except Exception:
-                        return SpectralGate()
+                # The repo DuoFilter streaming denoiser. No silent fallback (see repo_beamformer).
+                from src.dsp.denoise.stateful_onnx.duofilter_streaming_denoiser import DuoFilterStreamingDenoiser
+                return PluginDenoiser(DuoFilterStreamingDenoiser(), name="repo_denoiser")
         elif kind == "asr":
             if name == "repo_asr":
                 if name in self.plugins:
                     return self._plugin(name)
-                return self.get("asr", "vosk_grammar")
+                # The production setup (src/asr/bench_configs.PRODUCTION_CONFIG),
+                # not plain grammar Vosk. No silent fallback.
+                return ProductionASR()
             if name in ("vosk_grammar", "vosk_open"):
                 vosk = importlib.import_module("vosk")
                 if self._vosk_model is None:
