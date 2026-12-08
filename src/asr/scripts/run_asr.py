@@ -91,6 +91,7 @@ def simulate(stream: UtteranceStream, wav_paths: list[Path], push=None) -> None:
     hangover_chunks = 3  # 1.5s hangover matching DSP
     in_speech = False
     silence_chunks = 0
+    preroll = None  # (chunk, capture time) of the last silent chunk not sent: run_dsp sends it before an onset
 
     for i in range(0, len(audio) - chunk_len + 1, chunk_len):
         if push is not None:  # real time: wait until this chunk would be recorded completely
@@ -99,6 +100,10 @@ def simulate(stream: UtteranceStream, wav_paths: list[Path], push=None) -> None:
         has_speech = vad.is_speech_active(chunk)
         started = time.perf_counter()
         if has_speech:
+            if not in_speech and preroll is not None:
+                for result in stream.feed(*preroll):
+                    finish(result, started)
+            preroll = None
             in_speech = True
             silence_chunks = 0
             for result in stream.feed(chunk, clock + i / TARGET_SR):
@@ -113,6 +118,9 @@ def simulate(stream: UtteranceStream, wav_paths: list[Path], push=None) -> None:
                     finish(stream.end_utterance("dsp_end"), started)
                     in_speech = False
                     silence_chunks = 0
+                    preroll = (chunk, clock + i / TARGET_SR)
+            else:
+                preroll = (chunk, clock + i / TARGET_SR)
     started = time.perf_counter()
     finish(stream.end_utterance(), started)
 

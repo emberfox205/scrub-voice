@@ -81,6 +81,15 @@ class DASBeamformer:
         """Clears cached inter-chunk Wiener gain history."""
         self._prev_gains.clear()
 
+    def beamform_detached(self, audio_chunk: np.ndarray, target_angle: float) -> np.ndarray:
+        """Steer one beam at an out-of-order chunk (e.g. pre-roll of an earlier frame)
+        without touching the live inter-chunk gain history of the running tracks."""
+        saved = {a: g.copy() for a, g in self._prev_gains.items()}
+        try:
+            return self.beamform(audio_chunk, target_angles=float(target_angle))
+        finally:
+            self._prev_gains = saved
+
     @staticmethod
     def _circular_dist_deg(angle_a: float, angle_b: float) -> float:
         diff = abs(angle_a - angle_b)

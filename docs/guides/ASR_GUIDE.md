@@ -282,6 +282,12 @@ Typical messages:
   speech starts, process and send that chunk first (with its own
   `capture_time`), then the speech chunk. The cost is one extra chunk of
   processing at the start of each command.
+
+  **Done (2026-12-08):** `run_dsp.py` sends one chunk of pre-roll by default,
+  in both the plain and the `--doctor-gate` path (`--no-preroll` turns it
+  off for comparisons). Replaying the 10 labelled bench clips at 4 onset
+  offsets (40 commands, DSP + Vosk, no denoiser): first word right 37/39 →
+  40/40, exact transcript 26/39 → 32/40, one command no longer lost.
 * Send chunks in the format of §4 – `src/dsp/run_dsp.py` already does, and
   already sends `"end"` on the first silent chunk. ✓
 * **`capture_time` should be the time of the chunk's first sample.**
@@ -366,11 +372,10 @@ Accuracy stayed the same or got better at every step (§1 numbers; before:
 
 ## 11. Limits – please read
 
-* **Until the DSP sends one chunk of pre-roll (§7), the first word of a
-  command is often cut off** – 18 of 60 commands in our test, including
+* **Fixed 2026-12-08 (pre-roll, §7). Before that, the first word of a
+  command was often cut off** – 18 of 60 commands in our test, including
   "halt" and "freeze". The numbers in §1 assume the whole command reaches
-  ASR. The `--wav` simulation uses the DSP's real rule, so it shows this
-  too.
+  ASR. The `--wav` simulation uses the DSP's real rule, pre-roll included.
 * Tested with **one speaker** (Josias) on recordings that were also used
   for tuning: real numbers will be lower.
 * **Not re-measured on the Raspberry Pi after the rework.** The team

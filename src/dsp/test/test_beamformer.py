@@ -316,3 +316,15 @@ def test_stale_gain_tracks_pruned_across_chunks(bf):
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])
+
+def test_beamform_detached_leaves_live_gain_history_untouched(bf):
+    rng = np.random.default_rng(0)
+    live = rng.standard_normal((bf.geometry.num_mics, 8000)).astype(np.float32)
+    old = rng.standard_normal((bf.geometry.num_mics, 8000)).astype(np.float32)
+    bf.beamform(live, target_angles=[40.0, 200.0])
+    before = {a: g.copy() for a, g in bf._prev_gains.items()}
+    out = bf.beamform_detached(old, 40.0)
+    assert out.shape == (8000,)
+    assert set(bf._prev_gains) == set(before)
+    for a in before:
+        np.testing.assert_array_equal(bf._prev_gains[a], before[a])

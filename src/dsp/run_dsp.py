@@ -109,6 +109,7 @@ def run_dsp_service(
     doctor_threshold: float = 0.40,
     doctor_profile: Path = DOCTOR_PROFILE_PATH,
     frame_budget_ms: float = 400.0,
+    preroll: bool = True,
 ) -> None:
     """Run the DSP streaming loop."""
     logger.info("Initializing DSP subsystems...")
@@ -297,6 +298,26 @@ def run_dsp_service(
 
     last_sent_frame = 0  # gate frame id of the newest chunk already queued for ASR
 
+    # Pre-roll: VAD flags a chunk as speech only once most of it is voiced, so the
+    # start of the first word usually sits in the chunk before, which used to be
+    # dropped ("hand me the scalpel" -> "me the scalpel"; ASR measured 18 of 60 dev
+    # commands losing their first word). Keep the last unsent silent chunk and
+    # send it, steered like the speech, in front of the onset.
+    preroll_raw: Optional[tuple[np.ndarray, float]] = None  # (raw multichannel chunk, capture time)
+    preroll_frame: Optional[int] = None  # gate frame id of the first speech chunk after it
+
+    def doctor_preroll(sent_frames: list[int], angle: float) -> list[np.ndarray]:
+        """Pre-roll for a doctor release that starts at the onset frame; [] otherwise."""
+        nonlocal preroll_raw, preroll_frame
+        if preroll_raw is None or preroll_frame is None or not sent_frames:
+            return []
+        out = []
+        if sent_frames[0] == preroll_frame:
+            out = [beamformer.beamform_detached(preroll_raw[0], angle)]
+        if sent_frames[-1] >= preroll_frame:
+            preroll_raw, preroll_frame = None, None  # onset passed: used or no longer adjacent
+        return out
+
     def doctor_audio(chunk: np.ndarray) -> tuple[list[np.ndarray], str, float, float]:
         """Gates 2-4 with the doctor gate. Returns (doctor chunks, status, spatial ms, ECAPA ms).
 
@@ -304,15 +325,19 @@ def run_dsp_service(
         Two tracks can hold the same speech (the talker and a wall reflection both verify as
         the doctor), so without this a second track's window would resend audio already sent.
         """
-        nonlocal last_sent_frame
+        nonlocal last_sent_frame, preroll_raw, preroll_frame
         t0 = time.perf_counter()
         detected_angles, _ = localizer.localize(chunk)
         angles = gate.update(detected_angles)
         if not angles:
+            if preroll_frame is None:
+                preroll_raw = None  # the onset chunk was not tracked, so no window can start right after it
             return [], "diffuse", (time.perf_counter() - t0) * 1000, 0.0
         streams = beamformer.beamform(chunk, target_angles=angles)
         t1 = time.perf_counter()
         results = gate.push(angles, streams)
+        if preroll_raw is not None and preroll_frame is None:
+            preroll_frame = gate.frame
         t2 = time.perf_counter()
         spatial_ms, ecapa_ms = (t1 - t0) * 1000, ((t2 - t1) * 1000 if results else 0.0)
 
@@ -320,13 +345,14 @@ def run_dsp_service(
         if newly:
             # First verification of a track: release the part of its 1.5 s window not yet sent.
             best = max(newly, key=lambda r: r.score)
-            out = [a for f, a in zip(best.frames, best.audio) if f > last_sent_frame]
+            sent = [(f, a) for f, a in zip(best.frames, best.audio) if f > last_sent_frame]
+            out = doctor_preroll([f for f, _ in sent], best.angle) + [a for _, a in sent]
             last_sent_frame = max(last_sent_frame, best.frames[-1])
             return out, f"DOCTOR {best.angle:.0f}° verified ({best.score:.2f})", spatial_ms, ecapa_ms
         doc = gate.doctor_angle
         if doc is not None and doc in angles and gate.frame > last_sent_frame:
             last_sent_frame = gate.frame
-            return [streams[angles.index(doc)]], f"DOCTOR {doc:.0f}°", spatial_ms, ecapa_ms
+            return doctor_preroll([gate.frame], doc) + [streams[angles.index(doc)]], f"DOCTOR {doc:.0f}°", spatial_ms, ecapa_ms
         status = "verifying [" + ", ".join(f"{a:.0f}°" for a in angles) + "]"
         if results:
             status += " " + " ".join(f"{r.angle:.0f}°:{r.score:.2f}" for r in results)
@@ -397,6 +423,8 @@ def run_dsp_service(
                 if gate is not None:
                     # Doctor-gated path: only audio verified as the enrolled doctor reaches ASR.
                     if not is_speech:
+                        if preroll:
+                            preroll_raw, preroll_frame = (chunk, capture_time), None
                         gate.decay()
                         ended = end_utterance_if_due()
                         log_frame(frame_start, t_vad, 0.0, 0.0, "VAD: SILENCE -> END queued" if ended else "")
@@ -412,34 +440,45 @@ def run_dsp_service(
                     continue
 
                 vad_status_desc = "SPEECH"
+                onset = False
                 if not is_speech:
                     if not in_speech:
+                        if preroll:
+                            preroll_raw = (chunk, capture_time)
                         log_frame(frame_start, t_vad, 0.0, 0.0, "")
                         continue
                     if silence_chunks + 1 > hangover_silence_chunks:
                         end_utterance_if_due()
+                        if preroll:
+                            preroll_raw = (chunk, capture_time)  # not sent: the next onset's pre-roll
                         log_frame(frame_start, t_vad, 0.0, 0.0, f"VAD: SILENCE -> END queued (silence >= {silence_hangover_sec:.1f}s)")
                         continue
                     # Within silence hangover window: keep utterance alive and stream audio chunk
                     silence_chunks += 1
                     vad_status_desc = f"SILENCE-HANGOVER ({silence_chunks}/{hangover_silence_chunks})"
                 else:
+                    onset = not in_speech
                     in_speech = True
                     silence_chunks = 0
+                pre = preroll_raw if onset else None
+                preroll_raw = None
 
-                # Gate 2 & Mod 3: Spatial Localizer & DAS Beamformer
+                # Gate 2 & Mod 3: Spatial Localizer & DAS Beamformer (pre-roll steered at the onset's angle, in time order)
                 t0 = time.perf_counter()
                 angle_desc = "omni"
+                steer = None
                 if use_spatial and localizer is not None and beamformer is not None:
                     detected_angles, _ = localizer.localize(chunk)
                     if detected_angles:
                         angle_desc = f"{detected_angles[0]:.1f}°"
-                        mono_audio = beamformer.beamform(chunk, target_angles=detected_angles[0])
+                        steer = detected_angles[0]
                     else:
                         angle_desc = "diffuse"
-                        mono_audio = vad.select_reference_channel(chunk)
-                else:
-                    mono_audio = vad.select_reference_channel(chunk)
+                if pre is not None:
+                    pre_audio = beamformer.beamform(pre[0], target_angles=steer) if steer is not None else vad.select_reference_channel(pre[0])
+                    pending.append(("chunk", pre_audio, True, pre[1]))
+                    vad_status_desc += " +pre-roll"
+                mono_audio = beamformer.beamform(chunk, target_angles=steer) if steer is not None else vad.select_reference_channel(chunk)
                 spatial_ms = (time.perf_counter() - t0) * 1000 if use_spatial else 0.0
 
                 # Mod 4: Neural Denoiser (in drain)
@@ -579,6 +618,12 @@ def main() -> None:
         default=400.0,
         help="Per-frame processing budget; queued denoising beyond it is deferred to later frames (default 400)",
     )
+    parser.add_argument(
+        "--no-preroll",
+        dest="preroll",
+        action="store_false",
+        help="Do not send the silent chunk before speech onset (the onset of the first word is often in it)",
+    )
     parser.set_defaults(denoise=True, spatial=True, realtime=True, continuous_slope=False, snr_blend=False)
 
     args = parser.parse_args()
@@ -606,6 +651,7 @@ def main() -> None:
         doctor_threshold=args.doctor_threshold,
         doctor_profile=args.doctor_profile,
         frame_budget_ms=args.frame_budget_ms,
+        preroll=args.preroll,
     )
 
 
