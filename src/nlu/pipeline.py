@@ -1,9 +1,13 @@
 """Edge Voice-to-Intent Pipeline for Raspberry Pi 4 (ARM Cortex-A72) and Linux workstations.
 
+Supports zero-PyTorch ONNX INT8 / FP32 inference with embedding-space Mahalanobis
+distance Out-of-Domain (OOD) detection, plus optional legacy PyTorch SetFit fallback.
+
 Compliant with: schemas/command_schema.json (Draft 2020-12)
 Components:
   1. Lexical Normalizer (normalizer.py)
-  2. Single-Pass SetFit Intent Classifier (setfit_bge-micro-v2_8k)
+  2. Single-Pass Intent Classifier (ONNX INT8 bge-micro-v2 + pure-NumPy head)
+     + Embedding-Space Mahalanobis Distance OOD Gate (mahalanobis_ood.py)
   3. Deterministic Slot Extractor & Safety Gatekeeper (slot_extractor.py)
   4. Validated 10-Key Production JSON Command Envelope
 """
@@ -17,12 +21,10 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import jsonschema
 import numpy as np
-import torch
-from setfit import SetFitModel
 
 # Support both absolute and relative module imports
 try:
@@ -73,22 +75,44 @@ MODEL_TO_SCHEMA_INTENT: Dict[str, str] = {
     "unknown": "unknown",
 }
 
+EMERGENCY_HALT_PHRASES = ("emergency stop", "halt robot", "freeze", "hard stop")
+EMERGENCY_CLEAR_PHRASES = ("emergency clear", "clear area", "back off", "evacuate")
 
-def apply_safety_and_canonical_rules(raw_text: str, predicted_label: str, confidence: float) -> Tuple[str, float]:
-    """Applies medical safety overrides and maps model labels to schema intents."""
+
+def check_emergency_override(raw_text: str) -> Optional[str]:
+    """Safety-critical emergency fast path (never blocked by OOD gating)."""
     text_lower = raw_text.strip().lower()
+    if text_lower == "halt" or any(k in text_lower for k in EMERGENCY_HALT_PHRASES):
+        return "halt_emergency"
+    if any(k in text_lower for k in EMERGENCY_CLEAR_PHRASES):
+        return "clear_emergency"
+    return None
 
-    # Deterministic Emergency Overrides (Safety-critical; zero latency tolerance)
-    if any(k in text_lower for k in ["emergency stop", "halt robot", "freeze", "hard stop"]):
-        return "halt_emergency", 1.0
-    if any(k in text_lower for k in ["emergency clear", "clear area", "back off", "evacuate"]):
-        return "clear_emergency", 1.0
+
+def apply_safety_and_canonical_rules(
+    raw_text: str,
+    predicted_label: str,
+    confidence: float,
+    mahalanobis_rejected: bool = False,
+) -> Tuple[str, float]:
+    """Applies medical safety overrides and maps model labels to schema intents."""
+    # Deterministic Emergency Overrides (Safety-critical; highest priority)
+    emerg = check_emergency_override(raw_text)
+    if emerg is not None:
+        return emerg, 1.0
+
+    # Embedding-space Mahalanobis OOD rejection blocks non-emergency intents
+    if mahalanobis_rejected:
+        return "unknown", confidence
+
+    text_lower = raw_text.strip().lower()
 
     # Deterministic Tool Handling & Robotics Overrides
     if any(k in text_lower for k in ["park arm", "standby robot", "retract arm", "dock arm"]):
         return "park_arm", 1.0
     if any(k in text_lower for k in ["hand", "pass", "give", "bring"]) and any(
-        t in text_lower for t in ["scalpel", "blade", "scissors", "clamp", "hemostat", "forceps", "tweezers", "tweezer"]
+        t in text_lower
+        for t in ["scalpel", "blade", "scissors", "clamp", "hemostat", "forceps", "tweezers", "tweezer"]
     ):
         return "pick_tool", max(confidence, 0.95)
 
@@ -114,29 +138,39 @@ class VoiceToIntentPipeline:
         base_dir: Optional[str] = None,
         dict_dir: Optional[str] = None,
         schema_path: Optional[str] = None,
-        num_threads: int = 1,
+        num_threads: int = 2,
+        backend: str = "auto",
+        enable_mahalanobis: bool = True,
+        mahalanobis_threshold: Optional[float] = None,
+        softmax_threshold: float = 0.65,
     ):
-        """Initialize the edge pipeline with CPU threading and pre-loaded dictionaries.
+        """Initialize the edge pipeline with ONNX INT8 (default) or PyTorch fallback.
 
         Args:
-            model_dir: Path to the fine-tuned SetFit model directory.
+            model_dir: Path to the ONNX bundle or PyTorch SetFit model directory.
             base_dir: Root directory of the nlu module package.
             dict_dir: Directory containing clinical dictionary JSONs.
             schema_path: Path to command_schema.json.
-            num_threads: Number of CPU threads for PyTorch inference (default: 1 for Pi 4).
+            num_threads: CPU threads for ONNX Runtime / PyTorch inference.
+            backend: One of ``"auto"``, ``"onnx_int8"``, ``"onnx_fp32"``, ``"pytorch"``.
+            enable_mahalanobis: Enable embedding-space Mahalanobis OOD gating.
+            mahalanobis_threshold: Optional override for saved Mahalanobis threshold.
+            softmax_threshold: Softmax confidence threshold for ``EXECUTE`` status.
         """
         self.base_dir = base_dir or str(Path(__file__).resolve().parent)
         self.dict_dir = dict_dir or os.path.join(self.base_dir, "dictionaries")
+        self.num_threads = max(1, int(num_threads))
+        self.requested_backend = backend.lower().strip()
+        self.enable_mahalanobis = bool(enable_mahalanobis)
+        self.mahalanobis_threshold = mahalanobis_threshold
+        self.softmax_threshold = float(softmax_threshold)
+        self.last_diagnostics: Dict[str, Any] = {}
 
-        # 1. Configure CPU core affinity / thread limits
-        if hasattr(torch, "set_num_threads") and num_threads > 0:
-            torch.set_num_threads(num_threads)
-
-        # 2. Initialize Normalizer and Slot Extractor
+        # 1. Initialize Normalizer and Slot Extractor
         self.normalizer = LexicalNormalizer(dict_dir=self.dict_dir)
         self.slot_extractor = SlotExtractor(dict_dir=self.dict_dir)
 
-        # 3. Locate & Load JSON Schema
+        # 2. Locate & Load JSON Schema
         if schema_path is None:
             candidates = [
                 os.path.join(self.dict_dir, "command_schema.json"),
@@ -155,53 +189,134 @@ class VoiceToIntentPipeline:
         with open(self.schema_path, "r", encoding="utf-8") as f:
             self.schema = json.load(f)
 
-        # 4. Locate & Load SetFit Model
-        resolved_model_dir = self._resolve_model_path(model_dir)
-        self.model_dir = resolved_model_dir
+        # 3. Resolve Backend & Model Directory
+        resolved_backend, resolved_model_dir = self._resolve_backend_and_model(
+            self.requested_backend, model_dir
+        )
+        self.backend: str = resolved_backend
+        self.model_dir: str = resolved_model_dir
+
+        # 4. Load Engine (lazy imports keep ONNX runtime strictly PyTorch-free!)
+        self.engine = None
+        self.model = None
+        self.mahalanobis = None
 
         t0 = time.perf_counter()
-        self.model = SetFitModel.from_pretrained(
-            self.model_dir,
-            local_files_only=True
-        )
-        if hasattr(self.model, "to"):
+        if self.backend in ("onnx_int8", "onnx_fp32"):
             try:
-                self.model.to("cpu")
-            except Exception:
-                pass
+                from nlu.onnx_engine import OnnxSetFitEngine
+            except ImportError:
+                try:
+                    from src.nlu.onnx_engine import OnnxSetFitEngine
+                except ImportError:
+                    from .onnx_engine import OnnxSetFitEngine
+
+            onnx_file = "model_int8.onnx" if self.backend == "onnx_int8" else "model_fp32.onnx"
+            if not os.path.exists(os.path.join(self.model_dir, onnx_file)):
+                onnx_file = None
+
+            self.engine = OnnxSetFitEngine(
+                model_dir=self.model_dir,
+                onnx_filename=onnx_file,
+                num_threads=self.num_threads,
+                load_mahalanobis=self.enable_mahalanobis,
+            )
+            self.labels: List[str] = list(self.engine.labels)
+            self.mahalanobis = self.engine.mahalanobis
+        else:
+            import torch
+            from setfit import SetFitModel
+
+            if hasattr(torch, "set_num_threads") and self.num_threads > 0:
+                torch.set_num_threads(self.num_threads)
+
+            self.model = SetFitModel.from_pretrained(self.model_dir, local_files_only=True)
+            if hasattr(self.model, "to"):
+                try:
+                    self.model.to("cpu")
+                except Exception:
+                    pass
+            self.labels = self._resolve_labels()
+
+            maha_path = os.path.join(self.model_dir, "mahalanobis_ood.npz")
+            if self.enable_mahalanobis and os.path.exists(maha_path):
+                try:
+                    from nlu.mahalanobis_ood import MahalanobisOODDetector
+                except ImportError:
+                    try:
+                        from src.nlu.mahalanobis_ood import MahalanobisOODDetector
+                    except ImportError:
+                        from .mahalanobis_ood import MahalanobisOODDetector
+                self.mahalanobis = MahalanobisOODDetector.load(maha_path)
+
         self.load_duration_s = time.perf_counter() - t0
 
-        # 5. Extract Label Mapping
-        self.labels: List[str] = self._resolve_labels()
-
-        # 6. Warm up CPU execution cache
+        # 5. Warm up execution caches
         self.command_counter = 0
         self._warmup()
 
-    def _resolve_model_path(self, user_path: Optional[str]) -> str:
-        """Find the SetFit model directory across expected locations."""
-        if user_path and os.path.exists(user_path):
-            return os.path.abspath(user_path)
-
-        search_paths = [
-            os.path.join(self.base_dir, "models", "setfit_bge-micro-v2_8k"),
-            "/home/admin/Downloads/setfit_bge-micro-v2_8k",
-            os.path.join(os.path.dirname(self.base_dir), "models", "setfit_bge-micro-v2_8k"),
-            os.path.join(os.path.dirname(os.path.dirname(self.base_dir)), "models", "setfit_bge-micro-v2_8k"),
+    def _model_search_roots(self) -> List[str]:
+        base = Path(self.base_dir).resolve()
+        roots = [
+            base / "models",
+            Path("/home/admin/Downloads"),
+            base.parent / "models",
+            base.parent.parent / "models",
+            base.parent.parent.parent / "NLP" / "models",
         ]
+        return [str(r) for r in roots]
 
-        for path in search_paths:
-            if os.path.exists(path):
-                return os.path.abspath(path)
+    def _resolve_backend_and_model(
+        self, backend: str, user_path: Optional[str]
+    ) -> Tuple[str, str]:
+        """Select backend and model directory with graceful auto-discovery."""
+        if backend not in ("auto", "onnx_int8", "onnx_fp32", "pytorch"):
+            raise ValueError(
+                f"Unsupported backend={backend!r}; expected 'auto', 'onnx_int8', 'onnx_fp32', or 'pytorch'."
+            )
+
+        if user_path and os.path.exists(user_path):
+            abs_path = os.path.abspath(user_path)
+            if backend == "auto":
+                if os.path.exists(os.path.join(abs_path, "model_int8.onnx")):
+                    return "onnx_int8", abs_path
+                if os.path.exists(os.path.join(abs_path, "model_fp32.onnx")):
+                    return "onnx_fp32", abs_path
+                return "pytorch", abs_path
+            return backend, abs_path
+
+        roots = self._model_search_roots()
+        candidates_by_backend = {
+            "onnx_int8": [
+                (os.path.join(r, "setfit_bge-micro-v2_8k_onnx_int8"), "model_int8.onnx")
+                for r in roots
+            ],
+            "onnx_fp32": [
+                (os.path.join(r, "setfit_bge-micro-v2_8k_onnx_fp32"), "model_fp32.onnx")
+                for r in roots
+            ],
+            "pytorch": [
+                (os.path.join(r, "setfit_bge-micro-v2_8k"), "model.safetensors")
+                for r in roots
+            ],
+        }
+
+        order = ["onnx_int8", "onnx_fp32", "pytorch"] if backend == "auto" else [backend]
+        checked: List[str] = []
+        for b in order:
+            for dpath, sentinel in candidates_by_backend[b]:
+                checked.append(f"{b}: {dpath}")
+                if os.path.exists(os.path.join(dpath, sentinel)):
+                    return b, os.path.abspath(dpath)
 
         raise FileNotFoundError(
-            f"SetFit model directory not found. Checked:\n"
-            + "\n".join(f" - {p}" for p in search_paths)
+            "SetFit/ONNX model bundle not found. Checked:\n"
+            + "\n".join(f" - {c}" for c in checked)
             + "\nPlease provide the path using --model-dir."
         )
 
     def _resolve_labels(self) -> List[str]:
-        """Resolve ordered list of intent labels from model head or configs."""
+        """Resolve ordered list of intent labels from PyTorch SetFit model head or configs."""
         if hasattr(self.model, "model_head") and hasattr(self.model.model_head, "classes_"):
             classes = self.model.model_head.classes_
             if classes is not None and len(classes) > 0:
@@ -223,12 +338,43 @@ class VoiceToIntentPipeline:
         raise RuntimeError("Unable to determine label list from SetFit model.")
 
     def _warmup(self) -> None:
-        """Run two warmup inferences so PyTorch JIT kernels and caches are hot."""
+        """Run two warmup inferences so CPU kernels and allocator pools are hot."""
         try:
-            self.model.predict_proba(["warmup inference"])
-            self.model.predict_proba(["system ready"])
+            if self.engine is not None:
+                self.engine.predict_single("warmup inference", use_mahalanobis=self.enable_mahalanobis)
+                self.engine.predict_single("system ready", use_mahalanobis=self.enable_mahalanobis)
+            elif self.model is not None:
+                self.model.predict_proba(["warmup inference"])
+                self.model.predict_proba(["system ready"])
         except Exception:
             pass
+
+    def _classify_and_score(
+        self, normalized_text: str
+    ) -> Tuple[str, float, Optional[Dict[str, Any]]]:
+        """Single-pass intent classification + optional Mahalanobis OOD distance."""
+        if self.engine is not None:
+            out = self.engine.predict_single(
+                normalized_text,
+                use_mahalanobis=self.enable_mahalanobis,
+                mahalanobis_threshold=self.mahalanobis_threshold,
+            )
+            return out["intent"], float(out["confidence"]), out["mahalanobis"]
+
+        # Legacy PyTorch fallback
+        emb = np.asarray(
+            self.model.model_body.encode([normalized_text], show_progress_bar=False)[0],
+            dtype=np.float32,
+        )
+        probs = np.asarray(self.model.model_head.predict_proba(emb[None, :])[0], dtype=np.float32)
+        best_idx = int(np.argmax(probs))
+        predicted_intent = self.labels[best_idx]
+        confidence = float(probs[best_idx])
+
+        maha_res: Optional[Dict[str, Any]] = None
+        if self.enable_mahalanobis and self.mahalanobis is not None:
+            maha_res = self.mahalanobis.score(emb, threshold=self.mahalanobis_threshold)
+        return predicted_intent, confidence, maha_res
 
     def process(self, raw_transcript: str) -> Dict[str, Any]:
         """Execute full end-to-end voice-to-intent edge pipeline in a single pass.
@@ -244,30 +390,22 @@ class VoiceToIntentPipeline:
         self.command_counter += 1
 
         # Stage 1: Lexical Normalization
-        raw_text, normalized_text = self.normalizer.process(raw_transcript)
+        _, normalized_text = self.normalizer.process(raw_transcript)
 
-        # Stage 2: Single-Pass SetFit Intent & Confidence Estimation
-        try:
-            probs = self.model.predict_proba([normalized_text])[0]
-            if hasattr(probs, "detach"):
-                probs = probs.detach().cpu().numpy()
-            probs = np.array(probs)
-
-            best_idx = int(np.argmax(probs))
-            predicted_intent = self.labels[best_idx]
-            confidence = float(probs[best_idx])
-        except Exception:
-            pred = self.model.predict([normalized_text])[0]
-            predicted_intent = str(pred)
-            confidence = 0.95
-
+        # Stage 2a: Single-Pass Intent Classification & Stage 2b: Mahalanobis OOD Score
+        predicted_intent, confidence, maha_res = self._classify_and_score(normalized_text)
         confidence = max(0.0, min(confidence, 1.0))
 
-        # Map model label to schema intent & apply deterministic safety overrides
+        # Safety-critical emergency commands are never blocked by OOD gating
+        is_emergency = check_emergency_override(raw_transcript) is not None
+        maha_ood = bool(maha_res["is_ood"]) if (maha_res is not None and not is_emergency) else False
+
+        # Map model label to schema intent, apply Mahalanobis rejection & safety overrides
         canonical_intent, confidence = apply_safety_and_canonical_rules(
             raw_text=raw_transcript,
             predicted_label=predicted_intent,
             confidence=confidence,
+            mahalanobis_rejected=maha_ood,
         )
 
         # Stage 3: Slot Extraction & Safety Gatekeeper
@@ -282,7 +420,7 @@ class VoiceToIntentPipeline:
         )
 
         # Confidence Threshold Check for EXECUTE status
-        if status == "EXECUTE" and confidence < 0.65:
+        if status == "EXECUTE" and confidence < self.softmax_threshold:
             status = "AMBIGUOUS"
 
         # Emergency Enforcement
@@ -291,6 +429,19 @@ class VoiceToIntentPipeline:
             final_cat = "EMERGENCY"
 
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        # Record side-channel diagnostics without altering the strict 10-key schema envelope
+        self.last_diagnostics = {
+            "backend": self.backend,
+            "raw_predicted_intent": predicted_intent,
+            "softmax_confidence": round(confidence, 4),
+            "mahalanobis_enabled": bool(self.enable_mahalanobis and self.mahalanobis is not None),
+            "mahalanobis_distance": round(float(maha_res["min_distance"]), 4) if maha_res else None,
+            "mahalanobis_threshold": round(float(maha_res["threshold"]), 4) if maha_res else None,
+            "mahalanobis_ood": bool(maha_res["is_ood"]) if maha_res else False,
+            "mahalanobis_rejected": bool(maha_ood),
+            "nearest_id_intent": maha_res["nearest_id_intent"] if maha_res else None,
+        }
 
         # Stage 4: Top-Level Production Envelope (10 Mandatory Keys)
         now_dt = datetime.fromtimestamp(epoch_time)

@@ -1,0 +1,131 @@
+{
+  "source_model": "setfit_bge-micro-v2_8k",
+  "onnx_filename": "model_int8.onnx",
+  "precision": "int8_dynamic",
+  "opset_version": 14,
+  "normalize_embeddings": false,
+  "max_length": 128,
+  "onnx_size_mb": 16.61,
+  "quantization": {
+    "selected": {
+      "candidate": "QUInt8_MatMul_Gemm_Gather",
+      "weight_type": "QUInt8",
+      "op_types_to_quantize": [
+        "MatMul",
+        "Gemm",
+        "Gather"
+      ],
+      "used_quant_pre_process": true,
+      "size_mb": 16.61,
+      "quick_cpu_mean_ms_2thr": 0.948,
+      "mean_cosine_sim": 0.9986158609390259,
+      "min_cosine_sim": 0.9959763884544373,
+      "p05_cosine_sim": 0.997321367263794,
+      "max_abs_prob_delta": 0.0003230571746826172,
+      "mean_abs_prob_delta": 7.345961421378888e-06,
+      "intent_agreement": 1.0
+    },
+    "all_candidates": [
+      {
+        "candidate": "QUInt8_MatMul_Gemm",
+        "weight_type": "QUInt8",
+        "op_types_to_quantize": [
+          "MatMul",
+          "Gemm"
+        ],
+        "used_quant_pre_process": true,
+        "size_mb": 50.706,
+        "quick_cpu_mean_ms_2thr": 0.871,
+        "mean_cosine_sim": 0.998670220375061,
+        "min_cosine_sim": 0.9948064684867859,
+        "p05_cosine_sim": 0.9976012706756592,
+        "max_abs_prob_delta": 0.0009337067604064941,
+        "mean_abs_prob_delta": 7.123272098397138e-06,
+        "intent_agreement": 1.0
+      },
+      {
+        "candidate": "QInt8_MatMul_Gemm",
+        "weight_type": "QInt8",
+        "op_types_to_quantize": [
+          "MatMul",
+          "Gemm"
+        ],
+        "used_quant_pre_process": true,
+        "size_mb": 50.706,
+        "quick_cpu_mean_ms_2thr": 0.671,
+        "mean_cosine_sim": 0.9958893656730652,
+        "min_cosine_sim": 0.8894968628883362,
+        "p05_cosine_sim": 0.9928355813026428,
+        "max_abs_prob_delta": 0.20662927627563477,
+        "mean_abs_prob_delta": 0.00016851373948156834,
+        "intent_agreement": 1.0
+      },
+      {
+        "candidate": "QUInt8_MatMul_Gemm_Gather",
+        "weight_type": "QUInt8",
+        "op_types_to_quantize": [
+          "MatMul",
+          "Gemm",
+          "Gather"
+        ],
+        "used_quant_pre_process": true,
+        "size_mb": 16.61,
+        "quick_cpu_mean_ms_2thr": 0.948,
+        "mean_cosine_sim": 0.9986158609390259,
+        "min_cosine_sim": 0.9959763884544373,
+        "p05_cosine_sim": 0.997321367263794,
+        "max_abs_prob_delta": 0.0003230571746826172,
+        "mean_abs_prob_delta": 7.345961421378888e-06,
+        "intent_agreement": 1.0
+      },
+      {
+        "candidate": "QInt8_MatMul_Gemm_Gather",
+        "weight_type": "QInt8",
+        "op_types_to_quantize": [
+          "MatMul",
+          "Gemm",
+          "Gather"
+        ],
+        "used_quant_pre_process": true,
+        "size_mb": 16.61,
+        "quick_cpu_mean_ms_2thr": 0.713,
+        "mean_cosine_sim": 0.9958823919296265,
+        "min_cosine_sim": 0.8974050283432007,
+        "p05_cosine_sim": 0.9925625324249268,
+        "max_abs_prob_delta": 0.16837084293365479,
+        "mean_abs_prob_delta": 0.00013961711374577135,
+        "intent_agreement": 1.0
+      }
+    ]
+  },
+  "mahalanobis": {
+    "file_size_kb": 600.35,
+    "shrinkage": 0.033925008050920004,
+    "l2_normalize": false,
+    "reg_method": "ledoit_wolf",
+    "cov_condition_number": 753.0972238035079,
+    "calibration": {
+      "val_id_count": 9352,
+      "val_id_mean": 17.582449597818815,
+      "val_id_std": 5.253179455208226,
+      "val_id_p50": 16.96626567840576,
+      "val_id_p95": 26.2721336364746,
+      "val_id_p99": 34.58369228363036,
+      "val_id_p995": 41.09444824218784,
+      "val_id_max": 84.74886322021484,
+      "calibration_quantile": 0.995,
+      "calibration_scale": 1.0,
+      "threshold": 41.09444824218784,
+      "val_id_retention_at_threshold": 0.9949743370402053
+    },
+    "val_seen_ood_diag": {
+      "val_seen_ood_count": 648,
+      "val_seen_ood_mean": 175.22858826908063,
+      "val_seen_ood_p05": 171.7525291442871,
+      "val_seen_ood_min": 150.2296142578125,
+      "val_seen_ood_rej_at_thr": 1.0
+    }
+  },
+  "input_text_mode": "normalized_text",
+  "timestamp_utc": "2026-12-23T08:18:23Z"
+}

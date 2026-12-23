@@ -70,22 +70,35 @@ class NLUService:
         asr_addr: str = DEFAULT_ASR_ADDR,
         nlu_addr: str = DEFAULT_NLU_ADDR,
         model_dir: Optional[str] = None,
-        num_threads: int = 1,
+        num_threads: int = 2,
+        backend: str = "auto",
+        enable_mahalanobis: bool = True,
     ) -> None:
         self.asr_addr = asr_addr
         self.nlu_addr = nlu_addr
         self.model_dir = model_dir
         self.num_threads = num_threads
+        self.backend = backend
+        self.enable_mahalanobis = enable_mahalanobis
 
-        logger.info("Initializing VoiceToIntentPipeline (threads=%d)...", num_threads)
+        logger.info(
+            "Initializing VoiceToIntentPipeline (backend=%s, threads=%d, mahalanobis=%s)...",
+            backend,
+            num_threads,
+            enable_mahalanobis,
+        )
         t0 = time.perf_counter()
         self.pipeline = VoiceToIntentPipeline(
             model_dir=self.model_dir,
             num_threads=self.num_threads,
+            backend=self.backend,
+            enable_mahalanobis=self.enable_mahalanobis,
         )
         logger.info(
-            "NLU Pipeline successfully initialized in %.2fs (classes: %d)",
+            "NLU Pipeline initialized in %.2fs (backend=%s, mahalanobis=%s, classes=%d)",
             time.perf_counter() - t0,
+            self.pipeline.backend,
+            bool(self.pipeline.enable_mahalanobis and self.pipeline.mahalanobis is not None),
             len(self.pipeline.labels),
         )
 
@@ -210,7 +223,18 @@ def main() -> None:
     parser.add_argument("--asr-addr", default=DEFAULT_ASR_ADDR, help="ASR PULL socket address")
     parser.add_argument("--nlu-addr", default=DEFAULT_NLU_ADDR, help="Orchestrator PUSH address")
     parser.add_argument("--model-dir", default=None, help="Path to SetFit model directory")
-    parser.add_argument("--threads", type=int, default=1, help="PyTorch CPU worker threads (default: 1)")
+    parser.add_argument("--threads", type=int, default=2, help="CPU worker threads (default: 2)")
+    parser.add_argument(
+        "--backend",
+        choices=["auto", "onnx_int8", "onnx_fp32", "pytorch"],
+        default="auto",
+        help="Inference backend (default: auto -> onnx_int8)",
+    )
+    parser.add_argument(
+        "--no-mahalanobis",
+        action="store_true",
+        help="Disable embedding-space Mahalanobis OOD gating",
+    )
     parser.add_argument("--test-utterance", type=str, default=None, help="Process single utterance and exit")
     args = parser.parse_args()
 
@@ -231,6 +255,8 @@ def main() -> None:
             nlu_addr=args.nlu_addr,
             model_dir=args.model_dir,
             num_threads=args.threads,
+            backend=args.backend,
+            enable_mahalanobis=not args.no_mahalanobis,
         )
 
         if args.test_utterance:
