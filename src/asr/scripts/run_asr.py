@@ -51,7 +51,8 @@ logger = logging.getLogger("asr")
 def log_result(result, seconds: float) -> None:
     words_detail = ", ".join(f"{w.word}:{w.confidence:.2f}" for w in result.words) if result.words else "none"
     logger.info(
-        f"{result.text!r} (conf: {result.confidence}, {seconds:.2f}s, end: {result.end_reason}) | Tokens: [{words_detail}]"
+        f"{result.text!r} (conf: {result.confidence}, {seconds:.2f}s, end: {result.end_reason}, "
+        f"unknown speech: {result.unknown_speech}) | Tokens: [{words_detail}]"
     )
 
 

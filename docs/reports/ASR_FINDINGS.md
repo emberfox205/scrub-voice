@@ -113,6 +113,59 @@ model) got 54 of 60 right, writes everyday talk more faithfully, but is
 
 How to connect and run it: **`docs/ASR_GUIDE.md`**.
 
+## Negations (2026-12-25)
+
+NLU reported that "Don't zoom in" arrives as "zoom in" and is executed.
+
+**What happened**
+* "Don't" was not on the word list. Vosk mostly heard **"down"** ("Don't
+  stop now" → `down stop`), and "do not" became `[unk]`, which ASR leaves out.
+* NLU would have executed the right text too: its keyword rules and its
+  model ignore negations (it executed 118 of 150 negated sentences, halts
+  included, even with the correct text).
+* The audio front end cut off "don't" when it fell into the half-second
+  before the detected speech: 20 of 174 sentences. With one extra piece
+  before the speech (pre-roll): 0. ASR cannot repair this.
+
+**Word lists tried** (240 negated and 300 normal synthetic sentences, three
+Windows voices; 60 dev recordings)
+
+| added to the list | negation heard | dev commands fully right | normal synthetic fully right |
+|---|---|---|---|
+| nothing | 0 / 240 | 57 | 291 / 300 |
+| **"don't", "do not", "never", "cancel"** ✅ | **238 / 240** | **57** | **289 / 300** |
+| the same in front of every command verb ("don't zoom", …) | 240 / 240 | 54 | 264 / 300 ("two" → "to") |
+| free speech, no list | 148 / 150 | 40 | 125 / 180 |
+
+Speed and memory did not change (~58 ms per command, 248 MB, laptop). Running
+free speech next to the word list would take ~190 ms and 77 MB more.
+
+**Whole chain** (the front end's speech detector → ASR → NLU, with DSP and NLU
+unchanged from the branch `new_nlu`; halts not counted, a false halt is the
+safe side)
+
+| executed | before | with this ASR change | + NLU rejects "don't / not / never / cancel" | + NLU also rejects `unknown_speech` |
+|---|---|---|---|---|
+| negated sentences (240) | 158 | 166 | **15** | 9 |
+| non-command recordings (19) | 2 | 2 | 2 | **0** |
+| normal synthetic sentences (300) | 244 | 244 | 244 | 237 |
+| dev recordings (60) | 47 | 47 | 47 | 45 |
+
+* **ASR alone does not stop a negated command.** It makes it possible: the
+  negation is in the text for 219 of 240 sentences (before: 2). NLU has to
+  look at it. The last two columns are calculated from the ASR output, they
+  are not implemented.
+* No normal command changed its result.
+* `unknown_speech` never appeared in the 54 complete dev commands without
+  free text, also with noise mixed in at 10 and 5 dB, but in 18 of 19
+  non-command recordings. All 9 commands it would block here had lost their
+  first word in the front end; one of them was executed wrongly ("Close the
+  CT scan" → `the ct scan` → opened).
+* New error: "Open the MRI scan" → `open don't mri scan`.
+
+Not measured: real speakers (only one real negated recording exists) and the
+Raspberry Pi.
+
 ## Rework after the team evaluation (2026-10-28)
 
 The team evaluation (`evaluations/asr/README.md`) asked for three changes.

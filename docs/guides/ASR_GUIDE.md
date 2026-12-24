@@ -2,7 +2,7 @@
 
 The speech recognition stage of scrub-voice: what it does, what goes in and
 out, what the other stages have to do, and how to run it.
-Owner: Josias. State: **finished** (2026-10-28), Vosk only.
+Owner: Josias. State: Vosk only, last change 2026-12-25 (negations, §3).
 Details and all measurements: `docs/ASR_FINDINGS.md`. Notes for working on
 the code: `src/asr/CLAUDE.md`.
 
@@ -39,6 +39,10 @@ microphones ─▶ DSP ──speech chunks──▶ ASR (src/asr/) ──text─
 | command words invented on noise | none |
 | time from the DSP's "end" to the message at NLU | ~0.03 s |
 | memory | ~260 MB |
+
+**New since 2026-12-25:** "don't", "do not", "never" and "cancel" are written
+down, and `unknown_speech` says when something is missing from the text.
+**NLU has to act on it (§6) – until then "don't zoom in" still zooms in.**
 
 **Open problem on the DSP side (§7):** today the DSP drops the half-second
 before a command starts, which cuts off the first word in about 1 of 3
@@ -133,9 +137,23 @@ like "eight"), "jump to" ("two" became "to"), "load", "hide", "closer"
   out after 1.0 s instead of waiting for the noise to stop. For a short
   halt in a quiet room the normal message is just as fast.
 
+### Negations: "don't", "do not", "never", "cancel"
+* Written down like any other word: `don't zoom in`. What it means for the
+  command is NLU's decision (§6).
+* Before, "don't" was heard as **"down"** ("don't tilt" → `down tilt`, which
+  tilted the camera down) and "do not" was left out.
+* Only these four. More of them made recognition worse: "don't zoom", "don't
+  move", … as phrases turned "zoom in two x" into "zoom in to x"; "did not"
+  landed on "the".
+* The price: now and then a "don't" is heard that nobody said ("Open the MRI
+  scan" → `open don't mri scan`, 1 of 60 recordings). Once NLU rejects
+  negated commands, that command has to be repeated.
+* "No" is not on the list (it sounds like "now"). To correct a command, say
+  "cancel" and then the new command.
+
 ### Speech that is not on the list
-Left out of the text. "It is raining outside" and "Pass that thing" came
-out as an empty text. If only part of a command is on the list, the rest is
+Left out of the text, and reported in the field `unknown_speech` (§5). "It is
+raining outside" and "Pass that thing" came out as an empty text. If only part of a command is on the list, the rest is
 missing – a command word can arrive without its value (a tool name that is
 not on the list). Sometimes everyday talk is forced into command words:
 "we are running a bit late" → `blade`, "where did I park my car" → `park
@@ -186,7 +204,8 @@ one message per utterance – plus the early copy for halts.
     {"word": "x", "start": 1.23, "end": 1.74, "confidence": 1.0}
   ],
   "segment_start": 1792150493.32,
-  "end_reason": "dsp_end"
+  "end_reason": "dsp_end",
+  "unknown_speech": false
 }
 ```
 
@@ -197,11 +216,12 @@ one message per utterance – plus the early copy for halts.
 | `words` | The words of `text`, times in seconds from `segment_start`, each with its confidence. Empty in an early halt copy. |
 | `segment_start` | Unix time (seconds) when the speech started. Use it for `latency_ms`. |
 | `end_reason` | Why the utterance ended (table in §2), or `"emergency_early"` for the early halt copy. `null` when a file is transcribed. |
+| `unknown_speech` | `true` if part of the speech was not on the word list and is missing from `text`. Example: "I'll back off on the fluids" → `i back off`, `true`. Never seen on a complete command (54 recordings, also with noise mixed in), but on 18 of 19 sentences that are no command – and when the DSP cut off the first word (§7). |
 
 The two fixes ASR makes in `text`:
 * Words missing from Vosk's dictionary, which the grammar spells as
   sounds, are written as one word: `ct`, `mri`, `x-ray`, `hemostat`.
-* Speech outside the list (Vosk's `[unk]`) is left out.
+* Speech outside the list (Vosk's `[unk]`) is left out; `unknown_speech` says so.
 
 Typical messages:
 
@@ -220,25 +240,40 @@ Typical messages:
 **Must do:**
 1. **Read `text`.** The `normalized` field is gone since 2026-10-28.
    (`src/nlu/run_nlu.py` already reads `text` first – nothing to change.)
-2. **Turn number words into digits yourself.** ASR sends words only. Test
-   with these – the first two fail in `src/nlu/normalizer.py` today:
+2. **Do not execute a negated command** (new, 2026-12-25). `text` can now be
+   `don't zoom in`; NLU's rules and model ignore the "don't" and zoom in.
+   Suggestion: before a command is executed, look for **don't, not, never,
+   cancel** in `text` and send `AMBIGUOUS` instead of `EXECUTE`. Use the text
+   as it arrives (the normalizer turns "don't" into "don t"). Two exceptions:
+   halts always go through, and the note of a log entry may contain "not"
+   ("log event patient not stable"). Measured on 240 negated sentences
+   (`docs/reports/ASR_FINDINGS.md`): 166 are executed without this check, 15
+   with it.
+3. **Optional: use `unknown_speech`** (§5). When it is `true`, the text is
+   incomplete: "I'll back off on the fluids" arrives as `i back off` and
+   makes the robot move; "Close the CT scan", cut off by the DSP, arrives as
+   `the ct scan` and *opens* a scan. Until the DSP sends pre-roll (§7) it is
+   also `true` for some commands that would still have worked (`me the
+   forceps`).
+4. **Turn number words into digits yourself.** ASR sends words only. Test
+   with these – the first one fails in `src/nlu/normalizer.py` today:
 
    | `text` | needed | NLU today |
    | :--- | :--- | :--- |
-   | "go to slice one hundred and twenty" | 120 | "100 and 20" |
-   | "go to slice a hundred" | 100 | "a 100" |
+   | "go to slice one hundred and twenty" | 120 | "100 and 20" → goes to slice 100 |
+   | "go to slice a hundred" | 100 | ok |
    | "zoom in two x", "zoom in two times" | factor 2 | ok |
    | "zoom out one point five x" | factor 1.5 | ok |
    | "camera left five centimeters", "tilt down fifteen degrees" | 5 cm, 15 degrees | ok |
 
-3. **Learn the new synonyms** – otherwise ASR hears them but NLU does not
-   understand them. Not yet in NLU's training phrases or dictionaries:
-   **pull up** (open scan), **scroll**, **go forward**, **go back** (slices),
-   **enlarge**, **bigger**, **smaller**, **shrink**, **make it bigger**,
-   **make it smaller** (zoom), **need** ("I need the scalpel").
-4. **Treat "halt" alone as an emergency halt.** The early copy can be just
-   `halt`; NLU's safety rule only matches "halt robot".
-5. **Halts can arrive twice** (early copy + full message). Halting twice
+5. **Learn the synonyms that are still missing.** The model on the branch
+   `new_nlu` does not understand these when said alone: **scroll**, **go
+   forward**, **go back** (slices), **enlarge**, **bigger**, **smaller**,
+   **shrink** (zoom). "Pull up", "make it bigger / smaller" and "need" work.
+6. **Treat "halt" alone as an emergency halt.** The early copy can be just
+   `halt`. Works on `new_nlu`; on `main` only "halt robot", "emergency
+   stop", "hard stop" and "freeze" halt.
+7. **Halts can arrive twice** (early copy + full message). Halting twice
    must be harmless. The copy is marked `end_reason: "emergency_early"`.
 
 **Good to know:**
@@ -248,8 +283,8 @@ Typical messages:
   are left out, e.g. a tool name we don't have). Ask or reject – don't
   guess a tool.
 * **Everyday talk forced into command words** ("a bit late" → `blade`,
-  "where did I park my car" → `park make arm`): be careful with short
-  commands that have low `confidence`.
+  "where did I park my car" → `park make arm`): almost always comes with
+  `unknown_speech: true`.
 * **Words NLU knows that never arrive** (not on the grammar): load, jump,
   closer, reverse, prev, cm, hold on, wait, cat scan, computed tomography,
   magnetic resonance, mr, radiograph, chest / head / brain / spine /
@@ -318,7 +353,7 @@ python src/asr/scripts/run_asr.py --wav data/asr/sample_01.wav --send # terminal
 # one file -> JSON
 python src/asr/scripts/transcribe.py some_command.wav
 
-# unit tests (51)
+# unit tests (53)
 python -m unittest discover -s src/asr/test -v
 
 # quick check after changing the word list (needs the recordings in data/asr/)
@@ -371,6 +406,13 @@ Accuracy stayed the same or got better at every step (§1 numbers; before:
   "halt" and "freeze". The numbers in §1 assume the whole command reaches
   ASR. The `--wav` simulation uses the DSP's real rule, so it shows this
   too.
+* The "don't" is the first word, so the DSP can cut it off too: 20 of 174
+  negated sentences arrived without it.
+* **Negations are tested mostly with synthetic voices** (240 sentences, three
+  Windows voices) and one real recording. Please record
+  `data/asr/prompts/negated.txt` with real speakers.
+* "Zoom in, no, cancel": "no" is heard as the end word "now", so "zoom in" is
+  sent before "cancel" is heard.
 * Tested with **one speaker** (Josias) on recordings that were also used
   for tuning: real numbers will be lower.
 * **Not re-measured on the Raspberry Pi after the rework.** The team
