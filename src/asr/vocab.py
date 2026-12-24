@@ -100,6 +100,13 @@ GRAMMAR_MODIFIER_WORDS = ["little", "bit", "okay", "could", "you"]
 # is not a command (non-command set).
 GRAMMAR_CONTEXT_WORDS = ["patient", "active", "current", "immediately", "robotic", "position",
                          "surgical field", "safe height"]
+# Negations. Without them "don't" was heard as "down" ("don't tilt" -> "down
+# tilt", a valid direction) and "do not" as "[unk]", so "don't zoom in"
+# reached NLU as a plain "zoom in" (2026-12-25). NLU decides what a negation
+# means; ASR only writes it down. Not terms: they carry no intent.
+# Keep this list short. "don't zoom", "don't move", ... as phrases turned
+# "two" into "to" ("zoom in to x"); "did not" / "didn't" landed on "the".
+GRAMMAR_NEGATIONS = ["don't", "do not", "never", "cancel"]
 # Words the surgeon can say after a command to send it at once, without
 # waiting for the silence ("next slice now", "zoom in two x execute"; team
 # evaluation "Priority 2", decision 2026-10-28). Not "end": it sounds like
@@ -132,7 +139,7 @@ def vosk_grammar_phrases() -> list[str]:
     next to "two", the grammar heard "go two slice 45" (dev set, Phase B)."""
     phrases: set[str] = set()
     single: set[str] = set(GRAMMAR_FUNCTION_WORDS + GRAMMAR_NUMBER_WORDS + GRAMMAR_MODIFIER_WORDS + DELIMITERS)
-    for term in COMMAND_VOCAB + GRAMMAR_CONTEXT_WORDS:
+    for term in COMMAND_VOCAB + GRAMMAR_CONTEXT_WORDS + GRAMMAR_NEGATIONS:
         spoken = SPOKEN_FORMS.get(term, term.lower())
         if " " in spoken:
             phrases.add(spoken)

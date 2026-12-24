@@ -112,6 +112,13 @@ errors in plain terms, and prefer simple, readable code over clever code.
   Check after each step: production config, `--runs 1`, existing clips only
   (no new recordings). **The team-facing overview of the finished module is
   `docs/ASR_GUIDE.md` – keep it up to date.**
+- **Negations (2026-12-25):** `vocab.GRAMMAR_NEGATIONS` ("don't", "do not",
+  "never", "cancel"; not terms) and the output field `unknown_speech`. ASR
+  only reports; NLU still has to reject such commands (Khanh) and the DSP to
+  send pre-roll (Minh, Quân) – decision Josias: only change `src/asr/`.
+  Don't extend the list without measuring: negation phrases
+  turned "two" into "to". Numbers: `docs/reports/ASR_FINDINGS.md`,
+  "Negations".
 
 ## Setup (once per machine)
 ```powershell
@@ -175,7 +182,8 @@ One JSON object per detected utterance:
     {"word": "in",   "start": 0.40, "end": 0.52, "confidence": 0.93}
   ],
   "segment_start": 1726658793.12,
-  "end_reason": "dsp_end"
+  "end_reason": "dsp_end",
+  "unknown_speech": false
 }
 ```
 - `text`: the words as heard (= `raw_transcript` in the NLU schema), not
@@ -196,6 +204,8 @@ One JSON object per detected utterance:
   2026-10-28 (additive – NLU ignores it). "emergency_early" marks the early
   copy of a halt (not an end; words empty, confidence null; the full
   utterance follows).
+- `unknown_speech`: true if speech outside the grammar (`[unk]`) was left out
+  of `text`. Additive – NLU ignores it so far.
 - **Proposal to discuss with Khanh (not implemented):** add `segment_end`
   (absolute end of speech). NLU's `latency_ms` is measured from audio capture,
   and end of speech is the reference for our latency target.
@@ -394,7 +404,8 @@ F. **Pull request** to `main` once it runs on the Pi. (Held-out recordings
   pre-roll, 2026-10-28, `docs/ASR_GUIDE.md` §7). `capture_time` is taken
   at the chunk's end, not its first sample (~0.5 s late). Which beam if
   several speakers are detected?
-- **NLU (Khanh):** `segment_end` proposal; NLU's normalizer must now handle
+- **NLU (Khanh):** reject negated commands (`docs/guides/ASR_GUIDE.md` §6);
+  `segment_end` proposal; NLU's normalizer must now handle
   number words itself (today "one hundred and twenty" -> "100 and 20", see
   `docs/ASR_GUIDE.md` §3); the new synonyms (Priority 1) must be added to
   NLU too; verbatim free text for `log_event` OK?; who maintains the

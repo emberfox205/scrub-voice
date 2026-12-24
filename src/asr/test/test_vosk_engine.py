@@ -125,6 +125,17 @@ class RealClipTest(unittest.TestCase):
         self.assertTrue(whole.words)
         self.assertEqual(chunked.to_json(), whole.to_json())
 
+    def test_unknown_speech_is_reported(self):
+        # Read speech that is not on the word list: left out of the text, but not silently.
+        engine = VoskEngine(grammar=vosk_grammar_phrases())
+        audio = load_audio(REPO_ROOT / "data" / "asr" / "sample_03.wav")[: 16000 * 4]
+        result = engine.transcribe(audio)
+        self.assertTrue(result.unknown_speech)
+        self.assertNotIn("[unk]", result.text)
+        self.assertIn('"unknown_speech": true', result.to_json())
+        # Free-form recognition has no word list, so nothing is left out.
+        self.assertFalse(self.engine.transcribe(audio).unknown_speech)
+
     def test_every_grammar_word_is_in_the_model_dictionary(self):
         # The engine silently drops phrases with unknown words; a new
         # synonym missing from the dictionary would never be recognized.
