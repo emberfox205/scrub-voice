@@ -4,8 +4,8 @@ One place for the values that `test/`, `bench/` and `tools/` used to hard-code
 (ALSA device string 15x, mic radius 7x, SRP PAR threshold 7x, ...).
 
 Scope rule: production code under `src/` keeps its own values and does not
-import this module. The values below mirror what the live pipeline
-(`src/dsp/source/run_pipeline.py`) uses today, so a benchmark measures the
+import this module. The values below mirror what the live DSP daemon
+(`src/dsp/run_dsp.py`) uses today, so a benchmark measures the
 same configuration that runs on stage. Where production callers disagree with
 each other, the disagreement is listed next to the value; settling it is up to
 the DSP owner (see docs/guides/EMPIRICAL_THRESHOLDS_REGISTER.md).
@@ -28,11 +28,11 @@ MIC_RADIUS_M = 0.04625  # 92.5 mm diameter
 CHUNK_S = 0.5
 CHUNK_SAMPLES = int(SAMPLE_RATE * CHUNK_S)
 
-# --- Thresholds (values used by run_pipeline.py) -------------------------------
+# --- Thresholds (values used by run_dsp.py) ------------------------------------
 VAD_THRESHOLD = 0.50  # some src/dsp/test live scripts use 0.35
 SRP_PAR_THRESHOLD = 1.15
 SPEAKER_SIM_THRESHOLD = 0.40  # SpeakerVerifier class default and its tests use 0.65
-MAX_TTL_FRAMES = 4  # live_beamformer_integration.py uses 6
+MAX_TTL_FRAMES = 4
 
 
 def mic_xy(radius: float = MIC_RADIUS_M) -> np.ndarray:

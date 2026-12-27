@@ -10,15 +10,13 @@ The pipeline ingests raw multi-channel audio from hardware, filters acoustic art
 
 | Task | Command |
 | :--- | :--- |
-| **Run DSP Unit Tests** | `pytest src/dsp/test/test_localizer.py src/dsp/test/test_beamformer.py src/dsp/test/test_audio_streamer.py -v` |
-| **Run Biometric & Enrollment Tests** | `pytest src/dsp/test/unittest_speaker_verifier.py src/dsp/test/unittest_enroll_doctor.py -v` |
+| **Run DSP Unit Tests** | `pytest src/dsp/test/test_localizer.py src/dsp/test/test_beamformer.py src/dsp/test/test_audio_streamer.py src/dsp/test/test_target_speaker_gate.py src/dsp/test/test_async_dsp_worker.py -v` |
+| **Run Biometric & Enrollment Tests** | `pytest src/dsp/test/test_speaker_verifier.py src/dsp/test/test_enroll_doctor.py -v` |
 | **Run Live / Offline DSP A/B Benchmark** | `python3 src/dsp/test/live_dsp_ab_benchmark.py --live-seconds 20 --target-angles 60 --with-duofilter` |
 | **Plot Paper Ablation Figures** | `python3 src/dsp/test/plot_ab_benchmark.py --input data/dsp/output --pdf` |
-| **Run Live 4-Gate Pi 4 Latency Diagnostic** | `python3 src/dsp/test/live_latency_diagnostic.py --frames 60 --max-ecapa-per-frame 1` |
-| **Run Live VAD + SRP-CLEAN DOA Check** | `python3 src/dsp/test/live_vad_localizer.py` |
+| **Run Live 2-Thread Pi 4 Latency Diagnostic** | `python3 src/dsp/test/live_latency_diagnostic.py --frames 60 --max-sources 4 --denoise` |
 | **Run Visual Diagnostic Dashboard** | `python src/dsp/test/plot_spatial_spectrum.py` |
-| **Run Standalone TSE Pipeline (Pi 4)** | `python src/dsp/source/run_pipeline.py` |
-| **Run ZeroMQ Supervisor DSP Daemon** | `python -m src.dsp.run_dsp` (add `--doctor-gate` to forward only the enrolled doctor) |
+| **Run ZeroMQ Supervisor DSP Daemon** | `python3 -m src.dsp.run_dsp --doctor-gate` (add `--re-enroll` to overwrite profile) |
 
 ---
 
@@ -120,32 +118,25 @@ Provides the final biometric gate to enforce Target Speaker Extraction (TSE):
 * **Embedding:** Extracts a 192-dimensional L2-normalized biometric speaker embedding from 80-bin Log-Mel filterbanks.
 * **Decision Rule:** Computes Cosine Similarity against the enrolled Lead Surgeon embedding:
   $$\text{Score} = \mathbf{e}_{\text{candidate}} \cdot \mathbf{e}_{\text{doctor}} \ge \tau$$
-  In the real-time streaming pipeline (`run_pipeline.py`), $\tau = 0.40$ (optimized for 1.5s tumbling candidate windows; standalone default is $0.65$). Scores $\ge \tau$ route the audio to the doctor stream, while auxiliary staff and background voices are suppressed.
+  In the real-time streaming daemon (`run_dsp.py --doctor-gate`), $\tau = 0.40$ (optimized for 1.5s candidate windows; standalone class default is $0.65$). Scores $\ge \tau$ route the audio to the doctor stream, while auxiliary staff and background voices are suppressed.
 
 ---
 
 ### 2.7. Lead Surgeon Voice Enrollment (`source/enroll_doctor.py`)
-* **Zero-Restart Live Enrollment:** Enrolls the doctor on the active audio stream upon pipeline boot if `doctor_profile.npy` is missing.
+* **Zero-Restart Live Enrollment (`DoctorEnroller.load_or_enroll()`):** Automatically enrolls the doctor on the open `AudioStreamer` when `run_dsp.py --doctor-gate` boots without `doctor_profile.npy` (or when `--re-enroll` is passed to overwrite an existing profile).
 * **VAD-Supervised Ingestion:** Collects $3.5\text{ seconds}$ of active speech chunks verified by VAD, extracts the 192-D profile, and persists it to disk.
 
 ---
 
-### 2.8. Execution Entry Points (`source/run_pipeline.py` & `run_dsp.py`)
+### 2.8. Production ZeroMQ DSP Daemon (`run_dsp.py` + `source/async_worker.py`)
 
-Two execution runners currently exist in `src/dsp/`:
-* **Standalone TSE Hardware Runner (`source/run_pipeline.py`):**
-  * **Pre-Flight Memory Warm-Up:** Initializes all 4 stages in RAM before opening the ALSA stream to guarantee zero startup latency spikes.
-  * **Shared Gate 4:** SRP-CLEAN capped at `MAX_SOURCES = 3`; tracking (`MAX_TTL_FRAMES = 4`, `15°` association), 1.5 s windows and `MAX_ECAPA_PER_FRAME = 1` come from `TargetSpeakerGate` (`source/target_speaker_gate.py`). A track verified as the doctor stays latched until it expires.
-  * **Real-Time Performance:** With the ECAPA cap, `live_latency_diagnostic.py` measured `336.8 ms` mean / `397.9 ms` P95 per active frame on Raspberry Pi 4 (`0 / 60` misses of the `500 ms` budget).
-  * **Safe Shutdown (`Ctrl+C`):** Recordings are written as 16-bit PCM to a RAM-staged WAV in `/dev/shm` and moved to `data/dsp/output/` at shutdown:
-    * `live_raw.wav`: Raw reference channel (`select_reference_channel()`, the healthy 2nd-loudest mic) for every active-speech chunk.
-    * `live_target_doctor.wav`: Beamformed 1.5 s windows verified as the Lead Surgeon.
-* **Production ZeroMQ Supervisor Daemon (`run_dsp.py`):**
-  * Streams cleaned `0.5 s` mono float32 chunks (`16 kHz`, `8000` samples) over ZeroMQ (`SCRUB_AUDIO_ADDR`) to the Vosk ASR service, with configurable silence hangover (`1.5 s`), healthy multi-mic fallback via `SileroVAD.select_reference_channel()`, and optional neural post-filtering (`src/dsp/denoise/`, defaulting to stateful `DuoFilterStreamingDenoiser` via `duofilter_stateful.onnx`, `threads=1`, with optional `continuous_slope` / `enable_snr_blend` / `dither_dbfs` rails disabled by default; `--no-denoise` bypasses it).
-  * `--doctor-gate` adds Gate 4 through the same `TargetSpeakerGate` (see Section 6, item 1). The first verification of a track releases its 1.5 s window; while the track stays latched, each new chunk is forwarded as it arrives (a re-verification does not resend earlier chunks).
-  * **Pre-roll:** the last unsent silent chunk is sent in front of each speech onset (steered at the onset's angle; in the doctor-gate path at the doctor's angle via `DASBeamformer.beamform_detached()`, which leaves the live gain history alone), because the start of the first word usually falls in the chunk VAD still calls silent. `--no-preroll` disables it for A/B runs.
-  * **Frame-budgeted output queue:** chunks and utterance `END` markers go through one ordered queue. Each frame denoises at least one queued chunk, and more only while the frame stays under `--frame-budget-ms` (default `400`), so a released 1.5 s backlog is spread over the following frames (silent frames drain it) instead of stacking 3 DuoFilter passes on top of ECAPA in one frame.
-  * **Dry-run telemetry:** every active frame logs `VAD | SPATIAL | ECAPA | DENOISE | TOTAL` in ms (flagged `OVER` above `500 ms`, with the queue backlog), and shutdown prints mean / P50 / P95 / max per stage plus the count of frames over `500 ms`.
+`src/dsp/run_dsp.py` is the single canonical execution entry point for the DSP front-end (launched automatically by `src/orchestrator/supervisor.py`), implemented as a **2-thread decoupled fail-closed async architecture** with zero shared mutable DSP or ZeroMQ state:
+* **Thread 1 — Real-Time Spatial Loop (`< 500 ms` ALSA budget):** Exclusively owns `AudioStreamer`, `SileroVAD`, `SRPLocalizer` (`--max-sources`, default `4`), and `DASBeamformer`. Packages each chunk into an immutable `StagePacket` and pushes it into a bounded FIFO `queue.Queue(maxsize=10)` (`--queue-maxsize`, `<= 1.3 MB` RAM) via non-blocking `enqueue_bounded()` (drop-oldest on overflow so ALSA capture never stalls).
+* **Thread 2 — Async Fail-Closed Biometric & Output Worker (`source/async_worker.py`):** Exclusively owns `TargetSpeakerGate`, a dedicated pre-roll `DASBeamformer`, the neural denoiser (`DuoFilterStreamingDenoiser` by default, `--no-denoise` to bypass), and the ZeroMQ `PUSH` socket (`SCRUB_AUDIO_ADDR`):
+  * **Biometric Doctor Gate (`--doctor-gate`, `--re-enroll`):** Enforces fail-closed initial verification (`1.5 s` = 3 chunks), rolling sliding-window re-verification (`--sliding-window-chunks`, default `5` = `2.5 s`) on latched Doctor tracks, early flush (`flush_pending()`) on VAD silence for short `0.5–1.0 s` commands, frame-ID deduplication against wall reflections, and fail-closed `reset_latches()` + `denoiser.reset_states()` on utterance `END`.
+  * **Zero-Restart Enrollment:** Automatically runs `DoctorEnroller.load_or_enroll(..., overwrite=re_enroll)` on the open `AudioStreamer` when no profile exists or `--re-enroll` is set.
+  * **Pre-Roll (`--no-preroll` to disable):** Keeps the last unsent silent 6-channel chunk and steers it via Thread 2's dedicated pre-roll beamformer ahead of speech onset so the first word is not clipped by VAD.
+  * **Purely Functional Core:** Production modules carry zero benchmark/profiling overhead; latency and paper telemetry are collected externally via callback wrappers in `src/dsp/test/live_latency_diagnostic.py`.
 
 ---
 
@@ -167,8 +158,8 @@ src/dsp/
 │   ├── beamformer.py                 # Module 3: DAS beamformer with Soft Wiener & Center-COLA
 │   ├── speaker_verifier.py           # Gate 4: ECAPA-TDNN ONNX speaker verification
 │   ├── enroll_doctor.py              # Zero-restart live doctor voice enrollment
-│   ├── target_speaker_gate.py        # Shared Gate 4: DOA tracking, 1.5 s ECAPA windows, per-frame cap
-│   └── run_pipeline.py               # Standalone 4-gate TSE live execution pipeline
+│   ├── target_speaker_gate.py        # Gate 4: DOA tracking (max 4), 1.5s/2.5s ECAPA, early flush, fail-closed reset
+│   └── async_worker.py               # Thread 2: Bounded FIFO async biometric, DuoFilter & ZeroMQ output worker
 └── test/
     ├── __init__.py
     ├── test_audio_streamer.py        # Unit tests for TDM slot auto-alignment, buffer slicing & VAD ref
@@ -176,16 +167,13 @@ src/dsp/
     ├── plot_spatial_spectrum.py      # Visual diagnostic dashboard (Cartesian + Polar plots)
     ├── plot_ab_benchmark.py          # Paper-grade ablation figure generator (300 DPI PNG + vector PDF)
     ├── test_beamformer.py            # Unit tests for DAS steering, K=1/K>=2 Wiener, EMA & COLA slicing
-    ├── test_target_speaker_gate.py   # Unit tests for tracking, ECAPA staggering & doctor latch
-    ├── unittest_speaker_verifier.py  # Unit tests & latency benchmarks for ECAPA-TDNN
-    ├── unittest_enroll_doctor.py     # Tests for profile loading, saving & duration checks
+    ├── test_target_speaker_gate.py   # Unit tests for 4-speaker tracking, sliding window, early flush & latch reset
+    ├── test_async_dsp_worker.py      # Unit tests for 2-thread FIFO handoff, fail-closed gating & pre-roll
+    ├── test_speaker_verifier.py      # Unit tests & latency benchmarks for ECAPA-TDNN
+    ├── test_enroll_doctor.py         # Tests for profile loading, saving & duration checks
     ├── test_phat_vs_clean.py         # Comparative benchmark between SRP-PHAT and SRP-CLEAN
-    ├── live_beamformer_integration.py# Live hardware beamforming integration test
     ├── live_dsp_ab_benchmark.py      # Live/offline V0-V4 A/B ablation suite (RAM-staged, --no-save)
-    ├── live_latency_diagnostic.py    # Live 4-gate Pi 4 latency diagnostic & chart generator
-    ├── live_streamer_vad.py          # Live ALSA streamer + Silero VAD check
-    ├── live_vad_hardware.py          # Live hardware VAD threshold test
-    └── live_vad_localizer.py         # Live VAD + SRP-CLEAN localization diagnostic
+    └── live_latency_diagnostic.py    # 2-thread async Pi 4 latency diagnostic (JSON, CSV & 2-panel chart)
 ```
 
 ---
@@ -195,14 +183,14 @@ src/dsp/
 The unit test suite runs without hardware dependencies using synthetic far-field acoustic wave simulation, while live hardware diagnostics stage outputs in RAM (`/dev/shm`) before persisting to `data/dsp/output/`:
 
 ```bash
-# Run the core DSP unit tests (52 tests: localizer, beamformer, audio_streamer + VAD ref)
-pytest src/dsp/test/test_localizer.py src/dsp/test/test_beamformer.py src/dsp/test/test_audio_streamer.py -v
+# Run the core DSP unit tests (localizer, beamformer, audio_streamer, target_speaker_gate, async_worker)
+pytest src/dsp/test/test_localizer.py src/dsp/test/test_beamformer.py src/dsp/test/test_audio_streamer.py src/dsp/test/test_target_speaker_gate.py src/dsp/test/test_async_dsp_worker.py -v
 
 # Run Level 2 visual diagnostic dashboard (saves plot to data/dsp/output/srp_diagnostic_dashboard.png)
 python3 src/dsp/test/plot_spatial_spectrum.py
 
-# Run live 4-gate Pi 4 latency diagnostic (staggered ECAPA to prevent >500 ms ALSA overflow)
-python3 src/dsp/test/live_latency_diagnostic.py --frames 60 --max-ecapa-per-frame 1
+# Run 2-thread async Pi 4 latency diagnostic (exports JSON + CSV + 2-panel chart via /dev/shm)
+python3 src/dsp/test/live_latency_diagnostic.py --frames 60 --max-sources 4 --denoise
 
 # Run live V0-V4 A/B ablation benchmark (add --no-save to print table only without writing disk)
 python3 src/dsp/test/live_dsp_ab_benchmark.py --live-seconds 20 --target-angles 60 --with-duofilter
@@ -211,10 +199,10 @@ python3 src/dsp/test/live_dsp_ab_benchmark.py --live-seconds 20 --target-angles 
 python3 src/dsp/test/plot_ab_benchmark.py --input data/dsp/output --pdf
 
 # Test ECAPA-TDNN speaker verification and doctor enrollment
-pytest src/dsp/test/unittest_speaker_verifier.py src/dsp/test/unittest_enroll_doctor.py -v
+pytest src/dsp/test/test_speaker_verifier.py src/dsp/test/test_enroll_doctor.py -v
 ```
 
-Heuristic parameters and calibration targets across all 4 gates are tracked in [EMPIRICAL_THRESHOLDS_REGISTER.md](./EMPIRICAL_THRESHOLDS_REGISTER.md).
+Heuristic parameters and calibration targets across all 4 gates are tracked in [EMPIRICAL_THRESHOLDS_REGISTER.md](./EMPIRICAL_THRESHOLDS_REGISTER.md), and the full experimental methodology & metrics blueprint is documented in [PAPER_EVALUATION_PLAN.md](./PAPER_EVALUATION_PLAN.md).
 
 ---
 
@@ -228,13 +216,15 @@ Heuristic parameters and calibration targets across all 4 gates are tracked in [
    sudo alsactl store && sudo alsactl store -f /etc/voicecard/ac108_6mic.state
    ```
 
-2. **Execute Live Pipeline:**
+2. **Execute Live DSP Daemon (or Full Supervisor Stack):**
    ```bash
-   python3 src/dsp/source/run_pipeline.py
+   python3 -m src.dsp.run_dsp --doctor-gate
+   # Or launch the full stack with supervisor:
+   python3 -m src.orchestrator.supervisor --doctor-gate
    ```
-   * *If no profile exists:* Speak for 3.5 seconds to enroll your voice.
-   * *During operation:* The terminal outputs live real-time telemetry (peak volume meter, detected angles, beam streams, doctor verification score, and latency).
-   * *Exit:* Press `Ctrl+C` to cleanly exit and save output WAV files.
+   * *If no profile exists (or `--re-enroll` is passed):* Speak for 3.5 seconds to enroll your voice automatically on startup.
+   * *During operation:* The terminal outputs live per-stage telemetry (`VAD | SPATIAL | ECAPA | DENOISE | TOTAL`).
+   * *Exit:* Press `Ctrl+C` to cleanly release ALSA DMA buffers and print the latency summary.
 
 ---
 
@@ -244,7 +234,7 @@ The following architectural and algorithmic issues remain open in the DSP / TSE 
 
 1. **Supervisor TSE Integration (`src/dsp/run_dsp.py`) — opt-in, not yet latency-verified on Pi 4:**
    * All stale `SRPLocalizer(...)` and `DASBeamformer(...)` caller signatures across `src/dsp/` and `test/` have been updated to pass `CircularMicrophoneArray()` and `AudioFramingConfig()`.
-   * Tracking, the 1.5 s ECAPA tumbling window and the per-frame ECAPA cap live in `source/target_speaker_gate.py` (`TargetSpeakerGate`), shared by `run_pipeline.py` and `run_dsp.py --doctor-gate` (also `supervisor --doctor-gate`). With the gate on, only beamformed audio from a track verified as the doctor reaches ASR; the first chunk of each utterance waits for the 1.5 s verification window. The profile must already exist (enroll by running `run_pipeline.py` once with no profile). Without `--doctor-gate`, `run_dsp.py` still steers `detected_angles[0]` with no speaker verification.
+   * Tracking, the 1.5 s ECAPA tumbling window and the per-frame ECAPA cap live in `source/target_speaker_gate.py` (`TargetSpeakerGate`), used by `run_dsp.py --doctor-gate` (also `supervisor --doctor-gate`). With the gate on, only beamformed audio from a track verified as the doctor reaches ASR; the first chunk of each utterance waits for the 1.5 s verification window. If no profile exists yet (or `--re-enroll` is passed), `run_dsp.py` automatically enrolls live via `DoctorEnroller.load_or_enroll()`. Without `--doctor-gate`, `run_dsp.py` still steers `detected_angles[0]` with no speaker verification.
    * **Open:** ECAPA (~110–120 ms) on the same chunk as the stateful DuoFilter (P95 `421–426 ms`, item 3) can exceed the `500 ms` budget; measure on Pi 4 before enabling both together.
 
 2. **SRP-CLEAN Calibration & Default Source Cap (`source/localizer.py`):**
@@ -254,7 +244,6 @@ The following architectural and algorithmic issues remain open in the DSP / TSE 
 3. **Neural Denoiser Compute Margin & Seam Jumps (`V4` / `DuoFilterStreamingDenoiser`):**
    * Cascading raw stateful `duofilter_stateful.onnx` after `V3` classical DSP delivers strong pause noise suppression (`+20.3` to `+22.8 dB` on Pi 4), but raises P95 latency to `421–426 ms` (tight margin before the `500 ms` ALSA deadline if paired synchronously with ECAPA-TDNN) and introduces sharp pause-to-speech boundary jumps (`Seam Step P95 = 21.29 dB` in `S1`) when optional `continuous_slope` and `enable_snr_blend` rails are disabled.
 
-4. **ECAPA-TDNN Verification & Runner (`source/speaker_verifier.py`, `source/run_pipeline.py`):**
-   * **Tumbling-Window Drops & Decision Latency:** `run_pipeline.py` buffers non-overlapping `1.5 s` tumbling windows (`3` chunks at `0.5 s`). Short commands or utterances interrupted when track TTL (`MAX_TTL_FRAMES = 4`) expires before reaching 3 chunks are discarded unverified, and valid utterances wait up to `1.5 s` for verification.
-   * **2-Stream Verification Buffer Overflow (Mitigated):** Two sequential ECAPA-TDNN checks plus 3-source SRP-CLEAN measured `513.5 ms > 500 ms` on Pi 4 and overflowed the ALSA ring buffer. `TargetSpeakerGate` now runs at most `max_ecapa_per_frame = 1` check per chunk (a deferred track keeps its newest full window and is checked next chunk), matching `live_latency_diagnostic.py --max-ecapa-per-frame 1` (`0 / 60` deadline misses; `336.8 ms` mean, `397.9 ms` p95). ECAPA still runs synchronously.
-   * **Recording in `run_pipeline.py` (Fixed):** Raw reference and doctor audio are streamed as 16-bit PCM to a RAM-staged WAV (`/dev/shm`) and moved to `data/dsp/output/` once at shutdown, instead of accumulating float arrays in Python lists.
+4. **ECAPA-TDNN Synchronous Verification & Tumbling Windows (`source/speaker_verifier.py`, `source/target_speaker_gate.py`):**
+   * **Tumbling-Window Drops & Decision Latency:** `TargetSpeakerGate` buffers non-overlapping `1.5 s` tumbling windows (`3` chunks at `0.5 s`). Short commands or utterances interrupted when track TTL (`MAX_TTL_FRAMES = 4`) expires before reaching 3 chunks are discarded unverified, and valid utterances wait up to `1.5 s` for verification.
+   * **2-Stream Verification Buffer Overflow (Mitigated, Still Synchronous):** Two sequential ECAPA-TDNN checks plus 3-source SRP-CLEAN measured `513.5 ms > 500 ms` on Pi 4 and overflowed the ALSA ring buffer. `TargetSpeakerGate` now runs at most `max_ecapa_per_frame = 1` check per chunk (a deferred track keeps its newest full window and is checked next chunk), matching `live_latency_diagnostic.py --max-ecapa-per-frame 1` (`0 / 60` deadline misses; `336.8 ms` mean, `397.9 ms` p95). ECAPA still runs synchronously until the 2-threaded async worker redesign is implemented.

@@ -1,6 +1,6 @@
 import sys
 import time
-from pathlib import Path 
+from pathlib import Path
 from typing import Optional, Union
 import numpy as np
 import scipy.io.wavfile as wavfile
@@ -141,8 +141,30 @@ class DoctorEnroller:
             raise ValueError(f"Corrupted profile: expected (192,), got {emb.shape}")
 
         return emb
-    
 
-        
+    @classmethod
+    def load_or_enroll(
+        cls,
+        streamer,
+        verifier: SpeakerVerifier,
+        vad: SileroVAD,
+        path: Union[str, Path] = DEFAULT_PROFILE_PATH,
+        sample_rate: int = 16000,
+        target_speech_sec: float = 3.5,
+        max_timeout_sec: float = 20.0,
+        overwrite: bool = False,
+    ) -> np.ndarray:
+        """Load an existing doctor profile, or enroll live (and save) if missing or overwrite=True."""
+        profile_path = Path(path)
+        if profile_path.exists() and not overwrite:
+            return cls.load_profile(profile_path)
+        enroller = cls(
+            verifier=verifier,
+            vad=vad,
+            sample_rate=sample_rate,
+            target_speech_sec=target_speech_sec,
+        )
+        embedding = enroller.enroll_from_stream(streamer, max_timeout_sec=max_timeout_sec)
+        cls.save_profile(embedding, profile_path)
+        return embedding
 
-        
