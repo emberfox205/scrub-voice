@@ -284,6 +284,7 @@ def run_diagnostic(
     realtime: bool,
     save_plot: bool,
     out_prefix: str,
+    re_enroll: bool = False,
 ) -> Dict[str, Any]:
     vad, localizer, beamformer, preroll_beamformer, raw_verifier, denoiser = _initialize_stages(
         max_sources=max_sources,
@@ -367,6 +368,7 @@ def run_diagnostic(
                     vad=vad,
                     path=DOCTOR_PROFILE_PATH,
                     sample_rate=SAMPLE_RATE,
+                    overwrite=re_enroll,
                 )
 
             gate = TargetSpeakerGate(
@@ -679,6 +681,7 @@ def main() -> None:
         help="Bounded FIFO queue capacity between Stage 1 and Stage 2 (default: 10)",
     )
     parser.add_argument("--doctor-threshold", type=float, default=0.40, help="ECAPA cosine threshold (default: 0.40)")
+    parser.add_argument("--re-enroll", action="store_true", help="Force live Doctor re-enrollment before benchmarking")
     parser.add_argument("--silence-hangover-sec", type=float, default=1.5, help="Utterance hangover seconds (default: 1.5)")
     parser.add_argument("--denoise", action="store_true", help="Include stateful DuoFilter ONNX in Stage 2")
     parser.add_argument("--fast", dest="realtime", action="store_false", help="Disable realtime pacing in WAV mode")
@@ -705,6 +708,7 @@ def main() -> None:
         realtime=args.realtime,
         save_plot=not args.no_plot,
         out_prefix=args.out_prefix,
+        re_enroll=args.re_enroll,
     )
 
 
