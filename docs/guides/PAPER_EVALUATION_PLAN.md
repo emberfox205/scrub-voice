@@ -1,130 +1,110 @@
 # Experimental Results & Evaluation Plan (Paper Blueprint)
 
-> **Purpose:** Blueprint for designing, running, and writing the **Experimental Results & Evaluation** section of the `scrub-voice` paper/thesis. Pairs with [EMPIRICAL_THRESHOLDS_REGISTER.md](EMPIRICAL_THRESHOLDS_REGISTER.md), which tracks the exact code-level parameters and thresholds to ablate.
+> **Purpose:** Final publication-grade evaluation blueprint for the **DSP Acoustic Front-End & Target Speaker Extraction (TSE)** pipeline (`AudioStreamer` TDM alignment, Gate 1 Silero VAD + Pre-Roll, Gate 2 SRP-CLEAN DOA, Mod 3 DAS + Soft Wiener, Gate 4 ECAPA-TDNN `TargetSpeakerGate`, and the Week 13–14 Two-Thread Async architecture on Raspberry Pi 4). Pairs with [EMPIRICAL_THRESHOLDS_REGISTER.md](EMPIRICAL_THRESHOLDS_REGISTER.md) and reuses `bench/` (`bench_e2e.py`, `bench_soak.py`).
+>
+> **Scope Note (Mod 4 Neural Denoiser):** Neural denoiser design is owned separately by the denoiser contributor. For our primary front-end evaluation, **Stateful DuoFilter ONNX** is held fixed as the default downstream post-filter. A **deferred follow-up study** comparing candidate denoiser models (`None` vs. `DuoFilter Stateless/Stateful` vs. `GTCRN` vs. `DeepFilterNet`) for full-system compatibility (WER, ECAPA EER impact, DNSMOS, Pi 4 RTF) is already wired into `bench/common/registry.py` and `bench/bench_e2e.py` for joint evaluation later.
 
 ---
 
-## 1. Recommended Section Structure for the Paper
+## 1. Core Design Philosophy & Reviewer Traps Addressed
 
-Structure the **Experimental Results & Evaluation** chapter in six logical blocks so reviewers can trace every architectural claim to hard numbers:
-
-1. **Experimental Setup & Reproducibility**
-   - **Edge Hardware:** Raspberry Pi 4B (CPU, RAM, OS, ONNX Runtime thread count), ReSpeaker 6-mic circular array ($r = 46.25\text{ mm}$, $16\text{ kHz}$, `PCM_16`), ALSA DMA configuration (`--buffer-size=65536 --period-size=8192`), RAM-first staging (`/dev/shm`).
-   - **Acoustic Environment:** Room dimensions, estimated reverberation time ($RT_{60}$), speaker-to-array distances, azimuth placements (e.g., `60° / 180° / 300°` or 4-talker layout), and noise sources (quiet baseline, diffuse OR ambient/suction, impulsive metallic clanks, overlapping speech at controlled SNRs).
-   - **Test Corpus & Protocol:** Number of speakers (Lead Surgeon + impostors/nurses), surgical command vocabulary (short 1-word commands like *"Scalpel"* and multi-word commands like *"Hand me the hemostat"*), number of trials $N$, and enrollment duration (`3.5 s`).
-2. **Real-Time Edge Latency & Architecture Comparison (Sync vs. 2-Thread Async)**
-   - Compare Legacy Synchronous 1-Thread vs. Week 13 2-Thread Async (`max_sources = 3` vs. `4`) on the Raspberry Pi 4.
-   - Prove Stage 1 stays strictly below the `500 ms` ALSA deadline with zero XRUNs while Stage 2 stays within the `1,500 ms` verification window budget.
-3. **Component-Level Ablation Studies (Incremental Gains)**
-   - **Localization (Gate 2):** Standard SRP-PHAT → +TDM Auto-Remap → +SRP-CLEAN → +P90 Frame Weighting → +ERTF Spatial Nulling & Bidirectional Coherence Guard.
-   - **Enhancement (Mod 3 & 4):** Raw Mic → +DAS Beamformer → +Soft Wiener & HF Cosine Taper → +DuoFilter Stateful Denoiser.
-   - **Pre-Roll & Deduplication:** Without vs. with 1-chunk speech pre-roll (first-word clipping) and frame-ID deduplication (wall-reflection duplicate transcripts).
-4. **Parameter-Choosing Studies (Calibration Sweeps)**
-   - Sweep key uncalibrated parameters from [EMPIRICAL_THRESHOLDS_REGISTER.md](EMPIRICAL_THRESHOLDS_REGISTER.md):
-     - `similarity_threshold` (ROC / DET curve under surgical mask + beamformer).
-     - `sliding_window_chunks`: `1.5 s` (3), `2.0 s` (4), `2.5 s` (5), `3.0 s` (6) chunks (EER vs. impostor takeover latency vs. Pi 4 ECAPA inference ms).
-     - `silence_hangover_sec`: `0.5 s`, `1.0 s`, `1.5 s`, `2.0 s` (pause-splitting error vs. end-of-speech response latency vs. fail-closed reset delay).
-     - `flush_pending()` early flush on short commands (`0.5–1.0 s`) vs. fixed `1.5 s` window.
-     - `max_tracks` / `max_sources`: `3` vs. `4` simultaneous speakers.
-5. **End-to-End Clinical Pipeline Evaluation (DSP → ASR → NLU)**
-   - Measure overall clinical utility (WER, Intent Accuracy, Slot F1, FAR/FRR, end-to-end command latency) across realistic OR scenarios.
-6. **Failure-Mode & Error Analysis**
-   - Explicitly document remaining edge cases (e.g., speakers separated by `< 15°`, extreme $RT_{60}$, heavy mask distortion on 1-word commands, impostor takeover within the hangover window) and explain physical/algorithmic bounds.
+1. **Whole-Pipeline Balance (Not Single-Feature Over-Indexing):** Evaluates all 5 DSP stages + End-to-End ASR/NLU/Edge execution using **12 canonical international backbone metrics** + **3 high-value domain-specific clinical/edge metrics** (avoiding metric bloat and excluding uninformative metrics such as static-track DOA jitter).
+2. **Enhancement-vs-Recognition Mismatch:** Explicitly tests whether aggressive neural denoisers that raise DNSMOS/PESQ inadvertently degrade Vosk WER or shift ECAPA-TDNN cosine embeddings (justifying why ECAPA runs *before* DuoFilter).
+3. **Surgical Mask Mismatch (2×2 Cross-Condition):** Explicitly evaluates (i) Unmasked enroll / Unmasked test, (ii) Unmasked enroll / Surgical-mask test (worst-case HF attenuation above `3–5 kHz`), and (iii) Masked enroll / Masked test (recommended clinical protocol).
+4. **Intrusive vs. Non-Intrusive Metric Separation:** Never run sample-aligned PESQ on real-room far-field ReSpeaker captures (clock drift and room impulse responses invalidate it). Use intrusive metrics ($\Delta\text{SI-SDR}$, `ESTOI`, `WB-PESQ`) on Tier A controlled mixtures, and non-intrusive **DNSMOS P.835 (`SIG`, `BAK`, `OVRL`)** on Tier B real Pi 4 recordings.
 
 ---
 
-## 2. Complete Metrics Taxonomy
+## 2. Canonical Backbone Metrics (12 Core Metrics) + 3 Custom Clinical/Edge Metrics
 
-### A. Real-Time Edge & Systems Performance (Raspberry Pi 4)
+### A. 12 Canonical Backbone Metrics
 
-| Metric | Definition / Formula | Target / Budget | What It Proves |
-|---|---|---|---|
-| **Stage 1 Latency (P50 / P95 / P99 / Max)** | Per-chunk `VAD + SRP-CLEAN + DAS` wall time (`ms`) | `< 500 ms` (hard) | Real-time ALSA safety |
-| **Stage 2 Latency (P50 / P95 / P99 / Max)** | Per-window `ECAPA + DuoFilter` processing time (`ms`) | `< 1,500 ms` | Biometric & denoiser throughput |
-| **Real-Time Factor (RTF)** | $T_{\text{proc}} / T_{\text{audio}}$ | `< 1.0` | Sustained real-time stability |
-| **Deadline Miss Rate (%) & ALSA XRUNs** | `%` of Stage 1 frames `> 500 ms`; kernel XRUN count | `0%` / `0` XRUNs | Elimination of audio drops vs. legacy sync |
-| **FIFO Queue Depth (Max / P95) & Drop Rate (%)** | Peak `pkt_queue.qsize()` out of `maxsize=10`; `%` dropped | `<= 10` (`<= 1.3 MB`), `0%` drop | Bounded memory under burst load |
-| **End-to-End Command Latency (ms)** | End-of-speech → ASR final → NLU intent → Actuator | Report median & P95 | Practical intraoperative responsiveness |
-| **Resource Footprint** | Peak RAM (`MB`), per-core CPU (`%`), Pi 4 temp (`°C`) | No thermal throttling | Edge deployability on Pi 4 |
+| Pipeline Stage | Canonical Metrics | Notes & Pitfalls Avoided |
+| :--- | :--- | :--- |
+| **Gate 1: Silero VAD + Pre-Roll** | 1. Frame-level F1 / Miss Rate (FRR) & False Alarm Rate (FAR)<br>2. Onset Truncation Rate (%) | Pairing FRR/FAR with onset truncation proves the 1-chunk pre-roll preserves initial consonants for Vosk. |
+| **Gate 2: SRP-CLEAN DOA** | 3. DOA MAE (°) & Acc@$\pm 15^\circ$ (%) | Report MAE + Acc@$\pm 15^\circ$ (matching `tolerance_deg = 15°`); single $180^\circ$ outliers skew RMSE. |
+| **Mod 3: DAS + Soft Wiener** | 4. $\Delta\text{SI-SDR}$ (dB) *(Tier A)*<br>5. STOI / ESTOI *(Tier A)* | $\Delta\text{SI-SDR}$ is scale-invariant; ESTOI directly captures consonant intelligibility from the `2.5–4 kHz` HF cosine taper. |
+| **Mod 4: Neural Denoiser** *(Fixed default: Stateful DuoFilter; 4-model swap deferred to joint follow-up)* | 6. WB-PESQ *(Tier A only)*<br>7. **DNSMOS P.835 (`SIG`, `BAK`, `OVRL`)** *(Tier B real Pi 4)* | Held fixed as Stateful DuoFilter during core TSE ablations; later compare `None / DuoFilter / GTCRN / DeepFilterNet` for system compatibility (`SIG` vs. `BAK`, WER, Pi 4 RTF). |
+| **Gate 4: ECAPA-TDNN Speaker Gate** | 8. EER (%)<br>9. **Asymmetric `minDCF` & `actDCF`** (`minDCF(0.01, 1, 1)` + high-security `FRR @ FAR <= 0.5%`) | EER assumes equal FA/FR cost; asymmetric DCF reflects clinical safety where False Acceptance is hazardous. `actDCF` proves threshold calibration. |
+| **End-to-End ASR, NLU & Edge Pi 4** | 10. **WER (%)** (or `tcpWER`) & **Intent Accuracy / Slot F1 (%)**<br>11. End-to-End Latency Breakdown (Mean / P95 / Max ms)<br>12. **Real-Time Factor (RTF)** & Peak RSS (MB) / CPU (%) | Decompose latency into chunk buffering + Stage 1 + Stage 2 + ASR decode; report P95/Max for hard real-time guarantees. |
 
-### B. Gate 1 (VAD) & Gate 2 (SRP-CLEAN Localization)
+### B. 3 High-Value Domain-Specific Custom Metrics
 
-| Metric | Definition / Formula | Target / Purpose |
-|---|---|---|
-| **DOA Mean Absolute Error (MAE, °)** | Mean circular error between estimated and true azimuth | Quantifies localization precision |
-| **Localization Accuracy ($\pm 15^\circ$, %)** | `%` of active speech frames within `15°` of ground truth | Matches `tolerance_deg = 15°` |
-| **Multi-Source Precision / Recall / F1** | Detection accuracy across $K = 1, 2, 3, 4$ simultaneous speakers | Validates SRP-CLEAN & `max_sources = 4` |
-| **Mirror-Lobe / Ghost Rejection Rate (%)** | `%` of `180°` coherent reflections suppressed | Validates ERTF + bidirectional coherence guard |
-| **Impulsive Clank Rejection Rate (%)** | `%` of `20 ms` metal clanks that fail to hijack DOA | Validates P90 frame weighting (`P80–P95` sweep) |
-| **VAD False-Trigger Rate (FTR, %)** | `%` of noise-only chunks falsely flagged as speech | Validates `vad_threshold` (`0.35` vs `0.50`) |
-| **First-Word Clipping Rate (%)** | `%` of commands losing their initial word/phoneme | Validates 1-chunk speech pre-roll |
-
-### C. Mod 3 (DAS + Soft Wiener) & Mod 4 (DuoFilter Denoiser)
-
-| Metric | Definition / Formula | Target / Purpose |
-|---|---|---|
-| **$\Delta\text{SNR}$ (dB)** | Output SNR minus raw input mic SNR | Diffuse noise suppression |
-| **$\Delta\text{SIR}$ (dB)** | Signal-to-Interference Ratio gain on competing talkers | Cross-talk suppression of Soft Wiener mask |
-| **STOI (`0–1`) / PESQ** | Objective speech intelligibility & perceptual quality | Proves HF cosine taper (`> 2.5 kHz`) preserves consonants |
-
-### D. Gate 4 (`TargetSpeakerGate` — ECAPA-TDNN Biometrics & Safety)
-
-| Metric | Definition / Formula | Target / Purpose |
-|---|---|---|
-| **Equal Error Rate (EER, %)** | Operating point where $\text{FAR} = \text{FRR}$ (from ROC/DET) | Standard biometric benchmark |
-| **False Acceptance Rate (FAR, %)** | `%` of impostor/nurse utterances accepted as Doctor | **Primary clinical safety metric** (minimize) |
-| **False Rejection Rate (FRR, %)** | `%` of Lead Surgeon utterances wrongly blocked | Clinical usability metric |
-| **Impostor Takeover Rejection Latency (s)** | Time until a latched track rejects a nurse at the same angle | Key metric for `sliding_window_chunks` (`1.5–3.0 s`) sweep |
-| **Short-Command Rescue Rate (%)** | Recall on `0.5–1.0 s` Doctor commands (*"Scalpel"*) | Validates `flush_pending()` early flush |
-
-### E. End-to-End Downstream Clinical Utility (ASR + NLU)
-
-| Metric | Definition / Formula | Target / Purpose |
-|---|---|---|
-| **Word Error Rate (WER, %)** | $(S + D + I) / N_{\text{words}}$ on Vosk transcripts | Primary downstream audio quality metric |
-| **Command / Intent Accuracy (%)** | `%` of utterances mapped to the exact right NLU intent | End-to-end functional reliability |
-| **Slot F1-Score (%)** | Precision/Recall harmonic mean for extracted tool/action slots | Verifies surgical argument extraction |
-| **Pause-Splitting Error Rate (%)** | `%` of utterances prematurely split during brief pauses | Balances against response latency in `silence_hangover_sec` sweep |
-| **Duplicate-Command Rate (%)** | `%` of utterances containing repeated words from wall echoes | Validates frame-ID deduplication |
+1. **Clinical False-Trigger Rate (`CFTR`, false robot dispatches / hour of active OR chatter):** End-to-end across Gate 4 + Vosk + NLU when impostors speak realistic OR commands (solo and overlapping with the surgeon).
+2. **Short-Command Rescue Rate (`SCRR`, %) & Impostor Takeover Rejection Latency (`ITRL`, s):** Quantifies the usability-vs-safety Pareto frontier of `flush_pending()` on `0.5–1.0 s` commands and `sliding_window_chunks` (`1.5–3.0 s`) when an impostor takes over a latched azimuth.
+3. **$180^\circ$ Mirror-Ghost Suppression Rate (`MGSR`, %) & ALSA Hard-Deadline XRUN Rate (%):** Quantifies coherent wall-reflection suppression (bidirectional multi-lag coherence guard + frame-ID dedup) and Stage 1 `> 500 ms` misses / kernel ALSA XRUNs over 30-min soak operation.
 
 ---
 
-## 3. Recommended Statistical Tests
+## 3. Preserved Thresholds & Parameters Mapping (Linked to `EMPIRICAL_THRESHOLDS_REGISTER.md`)
 
-Always pair descriptive statistics with formal hypothesis tests so improvements are shown to be statistically significant, not random noise:
+Every critical uncalibrated threshold from [EMPIRICAL_THRESHOLDS_REGISTER.md](EMPIRICAL_THRESHOLDS_REGISTER.md) is explicitly calibrated in this plan:
 
-| Comparison Type | Summary Statistics to Report | Recommended Statistical Test |
-|---|---|---|
-| **Latency (Sync vs. Async, Stage 1/2)** | Median (P50), IQR, P95, P99, Max | **Wilcoxon signed-rank test** (paired, non-parametric — latency is right-skewed) or Mann-Whitney U (unpaired) |
-| **Continuous Quality ($\Delta\text{SNR}$, STOI, DOA MAE, per-utterance WER)** | Mean $\pm$ SD (or Median + IQR) | **Paired t-test** (if Shapiro-Wilk normality passes) or **Wilcoxon signed-rank test** |
-| **Binary Outcomes (Command Pass/Fail, FAR, FRR, Ghost Rejected)** | Percentage + 95% CI | **McNemar's test** (paired binary outcomes on the exact same test recordings) |
-| **Aggregate EER / Corpus WER** | Point estimate + 95% CI | **Stratified Bootstrap resampling** (e.g., 1,000–10,000 resamples) |
-| **Multi-Parameter Sweeps (`3+` settings, e.g., sliding window `1.5/2.0/2.5/3.0 s`)** | Table + trend plot with error bars | **Friedman test** (non-parametric repeated measures) + post-hoc Wilcoxon with Holm-Bonferroni correction |
-
----
-
-## 4. Suggested Tables & Figures Mapping
-
-1. **Table 1 — Real-Time Architecture Comparison (Pi 4):** Legacy Sync vs. 2-Thread Async (`max_sources = 3` vs. `4`) showing Stage 1 P50/P95/Max, Deadline Misses, XRUNs, Stage 2 RTF, Max Queue Depth, and RAM.
-2. **Table 2 — Localization & Enhancement Ablation:** Raw Mic → SRP-PHAT → SRP-CLEAN (+P90 + ERTF + Coherence) → +DAS/Wiener → +DuoFilter (DOA MAE, Ghost Rate, Clank Rejection, $\Delta\text{SIR}$, STOI, WER).
-3. **Figure 1 — Biometric Threshold Calibration (ROC / DET Curve):** FAR vs. FRR sweep across `similarity_threshold` under surgical mask + DAS distortion, marking the chosen operating point and EER.
-4. **Figure 2 — Sliding Window Parameter-Choosing Study (`1.5 s` to `3.0 s`):** Dual-axis plot showing (a) EER / cosine stability, (b) Impostor Takeover Rejection Latency, and (c) Pi 4 ECAPA inference time.
-5. **Figure 3 — Hangover Trade-off (`0.5 s` to `2.0 s`):** Pause-Splitting Error Rate vs. End-of-Speech Command Latency.
-6. **Table 3 — End-to-End Clinical Evaluation:** Overall WER, Intent Accuracy, Slot F1, FAR/FRR, and Short-Command Rescue Rate across quiet, noisy OR, and multi-talker conditions.
+| Parameter (Code Default) | Module | Sweep / Ablation Range | Evaluated In |
+| :--- | :--- | :--- | :--- |
+| `vad_threshold` (`0.50` vs. `0.35`) & `preroll` (ON/OFF) | Gate 1 | `0.35` vs. `0.50`; Pre-roll ON/OFF | Table 1 (Ablation) |
+| `silence_hangover_sec` (`1.5 s`) | Gate 1 / Stage 2 | `0.5, 1.0, 1.5, 2.0 s` | Table 2 / Calibration note |
+| `par_threshold` (`1.15`), `P90^1.5` weighting, `coherence_threshold` (`0.50`), ERTF nulling | Gate 2 | SRP-PHAT vs. SRP-CLEAN (+P90 + ERTF + Coherence) | Table 1 & Figure 1b |
+| `single_alpha` → `single_alpha_high` (`1.0 → 0.25`, `2.5–4 kHz`), `floor` (`0.10`), `gain_smoothing_alpha` (`0.30`) | Mod 3 | DAS-only vs. DAS + Soft Wiener + HF Taper | Table 1 |
+| Denoiser model (`DuoFilter Stateful` vs. `Stateless` vs. `GTCRN` vs. `DeepFilterNet` vs. `None`) | Mod 4 | 5-way Mod 4 swap matrix | Table 2 (Top block) |
+| `similarity_threshold` (`0.40` daemon / `0.65` class) | Gate 4 | Continuous sweep `0.10 → 0.80` (Unmasked & Masked) | Figure 2 (DET + `minDCF` / `actDCF`) |
+| `sliding_window_chunks` (`5` = `2.5 s`) | Gate 4 | `3 (1.5 s), 4 (2.0 s), 5 (2.5 s), 6 (3.0 s)` | Table 2 (Bottom block — `ITRL` vs. EER) |
+| `flush_pending()` (`min_chunks=1`) | Gate 4 | ON vs. OFF on `0.5–1.0 s` commands | Table 2 & Figure 2 (`SCRR`) |
+| `max_sources` / `max_tracks` (`3` vs. `4`) & `queue_maxsize` (`10`) | Stage 1 / 2 | Sync vs. Async (`K = 1, 2, 3, 4`) + 30-min soak | Table 3 & Figure 3 |
 
 ---
 
-## 5. Practical Execution Advice (How to Run This Cleanly)
+## 4. Two-Tier Dataset & Benchmark Sizing
 
-1. **Freeze One Reproducible Multi-Channel Dataset First:**
-   - Record (or synthesize + record in a real room via the ReSpeaker 6-mic array) a fixed benchmark set of 6-channel `PCM_16` WAVs (staged in `/dev/shm` first per `AGENTS.md` Rule 6).
-   - Running **all ablations and parameter sweeps on the exact same WAV corpus** makes paired statistical tests (Wilcoxon, McNemar) valid and prevents apples-to-oranges comparisons.
-2. **Separate "Hardware Timing Runs" from "Offline Parameter Sweeps":**
-   - **On Raspberry Pi 4 (Live / Real-Time):** Run the dedicated benchmark script (`src/dsp/test/live_latency_diagnostic.py`, Phase 3) to capture real Pi 4 Stage 1/2 latencies, RTF, queue depth, CPU/RAM, and XRUNs (at least 3–5 repeated runs per config, discarding the first 5–10 warmup frames).
-   - **On Laptop/Workstation (Offline `--wav --fast`):** Run large parameter sweeps (`similarity_threshold`, `sliding_window_chunks`, `silence_hangover_sec`, `P80–P95`) over the frozen 6-channel dataset to generate ROC/DET curves and WER tables quickly — since mathematical outputs (DOA, cosine scores, WER) are deterministic and identical across CPU architectures.
-3. **Keep Core Production Code Clean — Instrument via Wrappers:**
-   - Do not add benchmark counters or CSV writers inside `src/dsp/run_dsp.py` or `src/dsp/source/async_worker.py`. Inject timed wrappers (`TimedVerifier`, `timed_denoise`, `timed_send_chunk`) from dedicated scripts in `src/dsp/test/` and save structured JSON/CSV outputs for reproducible plotting.
-4. **Prioritize Clinical Safety (FAR) Over Raw Speed:**
-   - In an operating room, a **False Acceptance (nurse command triggering a surgical robot)** is far more dangerous than a minor latency increase. Frame your parameter selections explicitly around this safety-first trade-off (why fail-closed + conservative `similarity_threshold` + `reset_latches()` are chosen).
-5. **Version-Control Every Run's Metadata:**
-   - Log the exact git commit hash, CLI flags, Pi 4 CPU governor/temp, and parameter values inside every exported JSON report so every number in your paper tables can be traced back to an exact experiment.
+- **Tier A — Controlled Multi-Channel Benchmark (Automated in Python):**
+  - `200–300` utterances per SNR across a 6-point grid: **`Clean, 20, 15, 10, 5, 0 dB`** with real OR noise stems (laminar HVAC, suction pump, monitor beeps, impulsive metal clanks) and multi-talker $\text{SIR} \in \{-5, 0, +5\}\text{ dB}$ for $K = 2, 3, 4$.
+  - `20–30` distinct speakers (e.g., LibriSpeech/VCTK) yielding $\ge 2{,}000$ verification trials ($\ge 1{,}000$ impostor trials so `FAR <= 0.5%` has meaningful statistical resolution).
+- **Tier B — Real-Room Raspberry Pi 4 + ReSpeaker 6-Mic Validation:**
+  - `2–3` live human speakers (e.g., team members, `30–50` commands each across short `0.5–1.0 s` and standard `1.5–3.0 s` commands) covering the **2×2 Surgical Mask Matrix** (`Unmasked/Unmasked`, `Unmasked/Masked`, `Masked/Masked`).
+  - Calibrated loudspeaker playback at `90° / 180° / 270°` for `6–8` distinct impostor voices and overlapping multi-talker stress tests (`src/dsp/test/record_eval_corpus.py`).
+  - **30-Minute Continuous Pi 4 Soak Test (`bench/bench_soak.py`):** `3,600` chunks under mixed $K = 1\text{--}4$ activity logging Stage 1/2 latency, FIFO queue depth, peak RSS memory, CPU temperature/`vcgencmd get_throttled`, and kernel ALSA XRUNs.
+
+---
+
+## 5. Paper Tables & Figures Layout (3 Tables + 3 Figures for 6–8 Pages)
+
+### Tables
+1. **Table 1 — Incremental Module Ablation (Controlled Multi-Talker + Real ReSpeaker Set):**
+   - Rows: Raw Ch 0 → +Gate 1 (VAD + Pre-Roll) → +Gate 2 (SRP-PHAT vs. SRP-CLEAN w/ ERTF & $180^\circ$ guard) → +Mod 3 (DAS + Soft Wiener HF Taper) → +Mod 4 (Stateful DuoFilter) → +Gate 4 (`TargetSpeakerGate`).
+   - Columns: DOA MAE / `MGSR` · $\Delta\text{SI-SDR}$ / `ESTOI` · `DNSMOS (SIG/BAK/OVRL)` · `WER (%)` · `Intent Acc (%)`.
+2. **Table 2 — Gate 4 Biometric Safety & Calibration Matrix *(+ Deferred Joint Mod 4 Denoiser Compatibility Study)*:**
+   - **Primary block (Gate 4 Safety & Calibration):** Unmasked vs. Masked-Mismatch vs. Masked-Enrolled (`EER`, `minDCF(0.01)`, `actDCF`, `FRR @ FAR <= 0.5%`, `SCRR`, `ITRL` across `1.5–3.0 s` sliding windows, `silence_hangover_sec` `0.5–2.0 s`, and `CFTR`).
+   - **Follow-up block (Deferred — Joint Denoiser Compatibility):** Compare No Denoiser vs. DuoFilter Stateless vs. DuoFilter Stateful vs. GTCRN vs. DeepFilterNet on `DNSMOS (SIG/BAK/OVRL)`, downstream Vosk `WER`, ECAPA `EER` impact, Pi 4 `RTF`, and RAM to verify best system fit.
+3. **Table 3 — Raspberry Pi 4 Real-Time Systems & 30-Minute Soak Benchmark:**
+   - Sync Single-Thread vs. Async 2-Thread ($K = 1, 2, 3, 4$) across Stage 1 Mean/P95/Max (vs. `500 ms`), Stage 2 Worst-Case / `RTF` (vs. `1,500 ms`), Queue Peak Depth / Drops, ALSA XRUNs, Peak RSS (MB), and Soak CPU Temp / Throttling.
+
+### Figures
+1. **Figure 1 — End-to-End Robustness Curves (2-Panel):**
+   - *(a)* `WER (%)` & `Intent Accuracy` vs. SNR (`0, 5, 10, 15, 20 dB`, Clean) with 95% bootstrap bands comparing Raw Ch 0, Beamformer-Only, Full `scrub-voice`, and Surgical-Mask curve.
+   - *(b)* Multi-Talker DOA Error CDF ($K = 1\text{--}4$), showing the $180^\circ$ mirror-lobe spike disappearing with the bidirectional coherence guard.
+2. **Figure 2 — Biometric Safety DET Curve & Operating Point Calibration:**
+   - DET curves comparing Clean, Noisy OR (`5 dB`), and Surgical Mask conditions, annotating the fail-closed high-security operating point (`FAR <= 0.5%`) vs. `EER` and `flush_pending()` `SCRR` gain.
+3. **Figure 3 — Edge Real-Time Execution Profile on Raspberry Pi 4 (2-Panel):**
+   - *(a)* Stacked Stage 1 latency breakdown vs. `500 ms` hard deadline comparing Sync vs. Async across $K = 1\text{--}4$.
+   - *(b)* 30-minute soak time-series (Stage 1 latency, FIFO queue depth, CPU frequency/temperature) proving zero memory leak, zero throttling collapse, and zero XRUNs.
+
+---
+
+## 6. Statistical Significance Tests
+
+| Metric Type | Recommended Test | Notes |
+| :--- | :--- | :--- |
+| **WER Differences** | **Paired Blockwise Bootstrap (10,000 resamples)** or NIST `sclite` MAPSSWE | Block by speaker/session; report 95% CI on $\Delta\text{WER}$. |
+| **Continuous Paired Metrics** (`DOA MAE`, $\Delta\text{SI-SDR}$, `ESTOI`, `DNSMOS`, Latency) | **Wilcoxon Signed-Rank** (2 systems) / **Friedman + Holm-Bonferroni** (4 denoisers or sliding-window sweep) | Non-parametric; handles right-skewed latency & acoustic distributions. |
+| **Binary Outcomes** (`Intent Acc`, `Acc@15°`, `Gate Accept/Reject`) | **McNemar's Exact Test** | Paired on identical test utterances across ablation toggles. |
+| **Biometric Metrics** (`EER`, `minDCF`, `FRR@FAR`) | **Stratified Non-Parametric Bootstrap (95% CI)** | Resample across speakers/trials. |
+
+---
+
+## 7. Key Literature Baselines to Cite (2020–2026)
+
+- **Embedded Circular-Array DSP:** Grondin & Michaud (2022), *ODAS: Open embeddeD Audition System*, Frontiers in Robotics & AI (Pi 3, 4 sources, SRP-PHAT + DAS/GSS).
+- **Lightweight Edge Neural Denoisers (Mod 4):** Rong et al. (2024), *GTCRN*, IEEE ICASSP; Schröter et al. (2022/2023), *DeepFilterNet2*, IWAENC / Interspeech (benchmarked on Pi 4, `RTF = 0.42`).
+- **Multi-Channel Neural Spatial Baselines:** Quan & Li (2024), *SpatialNet / Online SpatialNet*, IEEE/ACM TASLP & SPL; Tesch & Gerkmann (2023/2024), *FT-JNF*, IEEE/ACM TASLP.
+- **Real-Time Edge TSE & Far-Field ASR:** Veluri et al. (2024), *Look Once to Hear*, CHI; Cornell et al. (2023/2024), *CHiME-7/8 DASR*, IEEE ASRU.
+- **Speaker Verification & Surgical Mask ASV:** Desplanques et al. (2020), *ECAPA-TDNN*, Interspeech; Wang et al. (2023), *WeSpeaker*, ICASSP.

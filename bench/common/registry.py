@@ -332,7 +332,7 @@ class Registry:
                     def __init__(self, sr: int):
                         geometry = CircularMicrophoneArray()
                         framing = AudioFramingConfig(sample_rate=sr)
-                        self.localizer = SRPLocalizer(geometry=geometry, framing=framing, max_sources=3)
+                        self.localizer = SRPLocalizer(geometry=geometry, framing=framing, max_sources=4)
                         self.beamformer = DASBeamformer(geometry=geometry, framing=framing)
 
                     def process(self, x: np.ndarray, sr: int = 16000):
@@ -353,6 +353,18 @@ class Registry:
                 return NoiseReduceDenoiser()
             if name == "deepfilternet":
                 return DeepFilterNetDenoiser()
+            if name == "duofilter_stateless":
+                from src.dsp.denoise.stateless_onnx.stateless_duofilter_denoiser import DuoFilterDenoiser
+                model_path = Path(__file__).resolve().parents[2] / "src" / "dsp" / "denoise" / "onnx" / "duofilter.onnx"
+                return PluginDenoiser(DuoFilterDenoiser(model_path=model_path, threads=1), name="duofilter_stateless")
+            if name == "gtcrn":
+                from src.dsp.denoise.sota_onnx.gtcrn_denoiser import GTCRNDenoiser
+                model_path = Path(__file__).resolve().parents[2] / "src" / "dsp" / "denoise" / "onnx" / "gtcrn_simple.onnx"
+                return PluginDenoiser(GTCRNDenoiser(model_path=model_path, threads=1), name="gtcrn")
+            if name == "deepfilter_onnx":
+                from src.dsp.denoise.sota_onnx.deepfilternet_denoiser import DeepFilterDenoiser
+                model_path = Path(__file__).resolve().parents[2] / "src" / "dsp" / "denoise" / "onnx" / "deepfilternet.onnx"
+                return PluginDenoiser(DeepFilterDenoiser(model_path=model_path, threads=1), name="deepfilter_onnx")
             if name == "duofilter_brickwall":
                 try:
                     from src.dsp.denoise.stateful_onnx.duofilter_streaming_denoiser import DuoFilterStreamingDenoiser

@@ -43,7 +43,9 @@ TARGETS: Dict[str, Target] = {
     "dsp-ab-plot": Target("src/dsp/test/plot_ab_benchmark.py",
                           "Paper figures (PNG/PDF) from dsp-ab result folders: --input data/dsp/output"),
     "dsp-latency": Target("src/dsp/test/live_latency_diagnostic.py",
-                          "4-gate DSP latency diagnostic, live or offline"),
+                          "2-thread async DSP latency diagnostic (Stage 1/2, queue, RTF), live or offline"),
+    "dsp-record": Target("src/dsp/test/record_eval_corpus.py",
+                         "Guided 6-channel real-room evaluation corpus recorder (PCM_16 + manifest.json)"),
     "dsp-spectrum": Target("src/dsp/test/plot_spatial_spectrum.py",
                            "SRP localizer spatial-spectrum plots"),
 }

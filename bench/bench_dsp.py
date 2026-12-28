@@ -199,7 +199,10 @@ def parse_args():
     p.add_argument("--mic-radius", type=float, default=audio_config.MIC_RADIUS_M)
     p.add_argument("--diffuse-ratio", type=float, default=0.5)
     p.add_argument("--beamformers", default="ref_channel,ref_srp_das,repo_beamformer")
-    p.add_argument("--denoisers", default="passthrough,spectral_gate,noisereduce,deepfilternet,repo_denoiser")
+    p.add_argument(
+        "--denoisers",
+        default="passthrough,duofilter_stateless,repo_denoiser,gtcrn,deepfilter_onnx,spectral_gate",
+    )
     p.add_argument("--plugin", action="append", default=[])
     p.add_argument("--out", default="", help="Output directory for reports")
     p.add_argument("--tag", default="")

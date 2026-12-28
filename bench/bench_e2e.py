@@ -108,6 +108,9 @@ def make_variants(args, reg: Registry) -> List[Variant]:
 
     if getattr(args, "baselines", False):
         v += [
+            Variant("base_duofilter_stateless", bf, "duofilter_stateless", asr),
+            Variant("base_gtcrn", bf, "gtcrn", asr),
+            Variant("base_deepfilter_onnx", bf, "deepfilter_onnx", asr),
             Variant("base_deepfilternet", bf, "deepfilternet", asr),
             Variant("base_noisereduce", bf, "noisereduce", asr),
             Variant("base_vosk_openvocab", bf, dn, "vosk_open"),
