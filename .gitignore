@@ -93,3 +93,5 @@ sim_*.png
 # Node.js UI build dependencies (src/monitor/ui/)
 node_modules/
 
+# Bench recordings of people stay out of git (share via team Drive); manifests are fine
+data/bench/**/*.wav

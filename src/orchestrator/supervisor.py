@@ -90,6 +90,8 @@ class Supervisor:
         dsp_denoise: bool = True,
         denoiser_type: str = "duofilter",
         dsp_spatial: bool = True,
+        doctor_gate: bool = False,
+        re_enroll: bool = False,
         nlu_threads: int = 2,
         silence_hangover_sec: float = 1.5,
         enable_actuators: bool = False,
@@ -108,6 +110,8 @@ class Supervisor:
         self.dsp_denoise = dsp_denoise
         self.denoiser_type = denoiser_type
         self.dsp_spatial = dsp_spatial
+        self.doctor_gate = doctor_gate
+        self.re_enroll = re_enroll
         self.nlu_threads = nlu_threads
         self.silence_hangover_sec = silence_hangover_sec
         self.enable_actuators = enable_actuators
@@ -199,6 +203,10 @@ class Supervisor:
                 dsp_cmd.extend(["--denoiser-type", self.denoiser_type])
             if not self.dsp_spatial:
                 dsp_cmd.append("--no-spatial")
+            if self.doctor_gate:
+                dsp_cmd.append("--doctor-gate")
+            if self.re_enroll:
+                dsp_cmd.append("--re-enroll")
 
             self.services["DSP"] = ServiceSpec(
                 name="DSP",
@@ -443,6 +451,16 @@ def main():
     )
     parser.add_argument("--no-denoise", action="store_true", help="Bypass denoiser in DSP")
     parser.add_argument("--no-spatial", action="store_true", help="Bypass spatial localizer/beamformer in DSP")
+    parser.add_argument(
+        "--doctor-gate",
+        action="store_true",
+        help="DSP forwards only audio verified as the enrolled doctor (enrolls live if no profile exists)",
+    )
+    parser.add_argument(
+        "--re-enroll",
+        action="store_true",
+        help="Force live doctor re-enrollment on startup and overwrite doctor_profile.npy",
+    )
     parser.add_argument("--nlu-threads", type=int, default=2, help="PyTorch CPU threads for NLU (default: 2)")
     parser.add_argument(
         "--silence-hangover-sec",
@@ -475,6 +493,8 @@ def main():
         dsp_denoise=not args.no_denoise,
         denoiser_type=args.denoiser_type,
         dsp_spatial=not args.no_spatial,
+        doctor_gate=args.doctor_gate,
+        re_enroll=args.re_enroll,
         nlu_threads=args.nlu_threads,
         silence_hangover_sec=args.silence_hangover_sec,
         enable_actuators=args.enable_actuators,

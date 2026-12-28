@@ -24,23 +24,21 @@ def export_stateful_duofilter(
     verify: bool = True,
 ):
     print(f"[Export] Loading DuoFilter base model from: {checkpoint_path}")
-    base_model = DuoFilter(use_ema_norm=False).eval()
+    base_model = DuoFilter(use_ema_norm=False, use_sm_dm=True).eval()
 
     checkpoint = torch.load(checkpoint_path, map_location="cpu")
     state_dict = checkpoint.get("model_state_dict", checkpoint)
-    base_model.load_state_dict(state_dict, strict=False)
+    base_model.load_state_dict(state_dict, strict=True)
     base_model.eval()
 
-    print(f"[Export] Wrapping with DuoFilterStreaming for chunk size T={chunk_frames} (0.5s)...")
+    print(f"[Export] Wrapping with DuoFilterStreaming (use_sm_dm={base_model.use_sm_dm}) for chunk size T={chunk_frames} (0.5s)...")
     streaming_model = DuoFilterStreaming(base_model).eval()
 
     # Define chunk dummy inputs (Batch=1, Time=chunk_frames=32)
+    # Only enc0 (kt=3), conv_glu (kt=3), and time_gru carry temporal state; enc1-3 have kt=1.
     dummy_inputs = (
         torch.randn(1, 2, chunk_frames, 257, dtype=torch.float32),   # noisy_frame: [B, 2, T, 257]
         torch.zeros(1, 9, 2, 128, dtype=torch.float32),              # enc0_cache
-        torch.zeros(1, 64, 2, 128, dtype=torch.float32),             # enc1_cache
-        torch.zeros(1, 64, 2, 64, dtype=torch.float32),              # enc2_cache
-        torch.zeros(1, 64, 2, 32, dtype=torch.float32),              # enc3_cache
         torch.zeros(1, 64, 2, 16, dtype=torch.float32),              # glu_cache
         torch.zeros(1, 16, 64, dtype=torch.float32),                 # gru_state: [1, 16, 64]
     )
@@ -48,9 +46,6 @@ def export_stateful_duofilter(
     input_names = [
         "noisy_frame",
         "enc0_cache",
-        "enc1_cache",
-        "enc2_cache",
-        "enc3_cache",
         "glu_cache",
         "gru_state",
     ]
@@ -58,9 +53,6 @@ def export_stateful_duofilter(
     output_names = [
         "enh_frame",
         "enc0_cache_out",
-        "enc1_cache_out",
-        "enc2_cache_out",
-        "enc3_cache_out",
         "glu_cache_out",
         "gru_state_out",
     ]
@@ -89,17 +81,23 @@ def export_stateful_duofilter(
     print(f"[Export] Successfully exported to {output_path}!")
 
     if verify:
-        print("[Verification] Running parity check between PyTorch and ONNX Runtime...")
+        print("[Verification] Running parity check between DuoFilter, DuoFilterStreaming, and ONNX Runtime...")
         with torch.no_grad():
+            base_out = base_model(dummy_inputs[0])
             pt_outputs = streaming_model(*dummy_inputs)
+
+        base_vs_stream_diff = float(torch.max(torch.abs(base_out - pt_outputs[0])))
+        print(f"[Verification] Base vs Streaming max diff: {base_vs_stream_diff:.2e}")
+        assert base_vs_stream_diff < 1e-5, f"Base vs Streaming mismatch: {base_vs_stream_diff}"
 
         sess = ort.InferenceSession(str(output_path), providers=["CPUExecutionProvider"])
         ort_inputs = {name: tensor.numpy() for name, tensor in zip(input_names, dummy_inputs)}
         ort_outputs = sess.run(None, ort_inputs)
 
-        max_diff = float(np.max(np.abs(pt_outputs[0].numpy() - ort_outputs[0])))
-        print(f"[Verification] Max absolute difference: {max_diff:.2e}")
-        assert max_diff < 1e-4, f"Parity check failed with difference {max_diff}"
+        for name, pt_t, ort_arr in zip(output_names, pt_outputs, ort_outputs):
+            diff = float(np.max(np.abs(pt_t.numpy() - ort_arr)))
+            print(f"[Verification] {name} max abs diff: {diff:.2e}")
+            assert diff < 1e-4, f"Parity check failed on {name} with difference {diff}"
         print("[Verification] Parity check PASSED successfully!")
 
 
@@ -108,7 +106,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--checkpoint",
         type=str,
-        default=str(DENOISE_DIR / "checkpoint" / "duofilter_epoch_045.ckpt"),
+        default=str(DENOISE_DIR / "checkpoint" / "duofilter_model.ckpt"),
         help="Path to trained PyTorch checkpoint",
     )
     parser.add_argument(

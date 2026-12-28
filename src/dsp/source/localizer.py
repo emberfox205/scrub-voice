@@ -21,6 +21,8 @@ class SRPLocalizer:
         par_threshold: float = 1.15,
         tolerance_deg: float = 15.0,
         max_sources: Optional[int] = None,
+        coherence_threshold: float = 0.50,
+        frame_ref_percentile: float = 90.0,
     ):
         self.geometry = geometry or CircularMicrophoneArray()
         self.framing = framing or AudioFramingConfig()
@@ -28,6 +30,8 @@ class SRPLocalizer:
         self.freq_range = freq_range
         self.par_threshold = par_threshold
         self.tolerance_deg = tolerance_deg
+        self.coherence_threshold = coherence_threshold
+        self.frame_ref_percentile = frame_ref_percentile
 
         # An array of M microphones has at most M - 1 spatial degrees of freedom
         self.max_sources = max_sources if max_sources is not None else (self.geometry.num_mics - 1)
@@ -76,15 +80,24 @@ class SRPLocalizer:
         if num_frames == 0:
             return np.zeros(len(self.angles_deg), dtype=np.float32), 0.0, 0.0
 
-        # PHAT whitening
+        # PHAT whitening preserves sharp TDOA across frequencies; frame RMS weighting
+        # prevents silent pauses from overpowering short bursts while P90 reference
+        # resists single-frame impulsive clanks.
         X_phat = X / (np.abs(X) + 1e-12)
+        frame_rms = np.sqrt(np.mean(np.abs(X) ** 2, axis=(1, 2)))
+        ref_rms = float(np.percentile(frame_rms, self.frame_ref_percentile))
+        if ref_rms <= 1e-12:
+            return np.zeros(len(self.angles_deg), dtype=np.float32), 0.0, 0.0
+        frame_weights = np.clip(frame_rms / ref_rms, 0.0, 1.0) ** 1.5
 
-        # Steer across 360 degrees and accumulate power across all frames
+        # Steer across 360 degrees and compute weighted spatial power per active frame
         power_360 = np.zeros(len(self.angles_deg), dtype=np.float32)
 
         for t in range(num_frames):
             Y = np.sum(self.steering_phase * X_phat[t, None, :, :], axis=1)     # (360, num_freqs_loc)
-            power_360 += np.sum(np.abs(Y) ** 2, axis=1)
+            power_360 += frame_weights[t] * np.sum(np.abs(Y) ** 2, axis=1)
+
+        power_360 /= float(np.sum(frame_weights)) + 1e-12
         
         min_p = np.min(power_360)
         max_p = np.max(power_360)
@@ -93,6 +106,48 @@ class SRPLocalizer:
         norm_power = (power_360 - min_p) / (max_p - min_p + 1e-12)
 
         return norm_power, float(par), float(max_p)
+
+    @staticmethod
+    def _circular_dist_deg(angle_a: float, angle_b: float) -> float:
+        """Shortest angular distance in degrees on a 360-degree circle."""
+        diff = abs(angle_a - angle_b)
+        return min(diff, 360.0 - diff)
+
+    @staticmethod
+    def _spectral_coherence(beam_a: np.ndarray, beam_b: np.ndarray) -> float:
+        """Energy-weighted temporal coherence in [0, 1] across STFT frequency bins."""
+        if beam_a.shape[0] < 2:
+            return 0.0
+        cross_per_freq = np.abs(np.sum(np.conj(beam_a) * beam_b, axis=0))
+        energy_a = np.sum(np.abs(beam_a) ** 2, axis=0)
+        energy_b = np.sum(np.abs(beam_b) ** 2, axis=0)
+        denom = float(np.sum(np.sqrt(energy_a * energy_b))) + 1e-12
+        return float(np.sum(cross_per_freq) / denom)
+
+    def _is_mirror_ghost(
+        self,
+        cand_angle: float,
+        cand_beam: np.ndarray,
+        detected_angles: List[float],
+        detected_beams: List[np.ndarray],
+        max_frame_lag: int = 2,
+    ) -> bool:
+        """Checks if an opposite (~180 deg) candidate matches a prior source across short lags."""
+        num_frames = cand_beam.shape[0]
+        for prev_angle, prev_beam in zip(detected_angles, detected_beams):
+            if abs(self._circular_dist_deg(cand_angle, prev_angle) - 180.0) < self.tolerance_deg:
+                if self._spectral_coherence(prev_beam, cand_beam) >= self.coherence_threshold:
+                    return True
+                # Check both echo directions (0-32 ms) in case wall reflection preceded direct wave
+                for lag in range(1, max_frame_lag + 1):
+                    if num_frames - lag < 2:
+                        break
+                    if (
+                        self._spectral_coherence(prev_beam[: num_frames - lag], cand_beam[lag:]) >= self.coherence_threshold
+                        or self._spectral_coherence(cand_beam[: num_frames - lag], prev_beam[lag:]) >= self.coherence_threshold
+                    ):
+                        return True
+        return False
 
     def localize(self, audio_chunk: np.ndarray) -> Tuple[List[float], np.ndarray]:
         """
@@ -116,14 +171,19 @@ class SRPLocalizer:
         X = self._compute_stft_tensor(audio_chunk)
 
         detected_angles: List[float] = []
+        detected_beams: List[np.ndarray] = []
         pass1_power: Optional[np.ndarray] = None
         pass1_max = 0.0
+        # Hard-cap total deflation passes to protect real-time Pi 4 latency budgets
+        max_passes = self.max_sources + 1
 
         # Dynamic Spatial Deflation Loop
-        for iteration in range(self.max_sources):
+        for _ in range(max_passes):
+            if len(detected_angles) >= self.max_sources:
+                break
             norm_power, par, max_p = self._srp_from_stft(X)
 
-            if iteration == 0:
+            if pass1_power is None:
                 pass1_power = norm_power.copy()
                 pass1_max = max_p
 
@@ -141,18 +201,31 @@ class SRPLocalizer:
 
             # Collision Check: If the strongest signal falls into an already
             #    detected speaker (< tolerance_deg), all genuine sources are resolved!
-            if any(min(abs(dom_angle - a), 360.0 - abs(dom_angle - a)) < self.tolerance_deg for a in detected_angles):
+            if any(self._circular_dist_deg(dom_angle, a) < self.tolerance_deg for a in detected_angles):
                 break
 
-            if pass1_power is not None and pass1_power[dom_idx] < 0.35:
+            if pass1_power[dom_idx] < 0.35:
                 break
 
-            detected_angles.append(round(dom_angle, 1))
-
-            # Spatial Nulling in STFT domain (Pure SRP-CLEAN)
             steer_dom = self.steering_phase[dom_idx]
             beam = np.mean(steer_dom[None, :, :] * X, axis=1)
-            X = X - beam[:, None, :] * np.conj(steer_dom)[None, :, :]
+
+            # Spatial Nulling via Empirical Relative Transfer Function (RTF) projection.
+            # Eliminates capsule gain mismatch and multipath sidelobes; falls back to
+            # fixed plane-wave steering when < 4 frames are available.
+            if X.shape[0] >= 4:
+                beam_energy = np.sum(np.abs(beam) ** 2, axis=0)[None, :] + 1e-12
+                spatial_coupling = np.sum(X * np.conj(beam)[:, None, :], axis=0) / beam_energy
+                X = X - beam[:, None, :] * spatial_coupling[None, :, :]
+            else:
+                X = X - beam[:, None, :] * np.conj(steer_dom)[None, :, :]
+
+            # Reject coherent 180-deg mirror lobes without blocking independent opposite talkers
+            if self._is_mirror_ghost(dom_angle, beam, detected_angles, detected_beams):
+                continue
+
+            detected_angles.append(round(dom_angle, 1))
+            detected_beams.append(beam)
 
         return detected_angles, pass1_power if pass1_power is not None else np.zeros(len(self.angles_deg), dtype=np.float32)
     

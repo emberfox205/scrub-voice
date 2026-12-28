@@ -22,7 +22,7 @@ This guide documents the CLI commands, parameters, and safety protocols for cont
 | **Set RG-2 Gripper Width**             | Real Hardware          | `python3 src/actuators/sim_ws/rg2_control.py --width 45.0 --force 20.0`                 |
 | **Query RG-2 Gripper Status**          | Real Hardware          | `python3 src/actuators/sim_ws/rg2_control.py --status`                                  |
 | **Launch MuJoCo Interactive Console**  | MuJoCo Physics (GUI)   | `python -m src.actuators.sim_ws.mujoco_pipe_server`                                       |
-| **Run MuJoCo Kinematics Tests**        | MuJoCo (CI / Headless) | `pytest test/test_mujoco_sim.py -v`                                                       |
+| **Run MuJoCo Kinematics Tests**        | MuJoCo (CI / Headless) | `pytest test/integration/test_mujoco_sim.py -v`                                                       |
 
 ---
 
@@ -286,9 +286,9 @@ python -m src.orchestrator.supervisor --sim
 
 ---
 
-## 9. Operator Control & Mode Switching via `test_monitor_prompt.py`
+## 9. Operator Control & Mode Switching via `tools/monitor_prompt.py`
 
-The test prompt console (`test/test_monitor_prompt.py`) provides operators with structured command dispatch and operational mode control:
+The test prompt console (`tools/monitor_prompt.py`) provides operators with structured command dispatch and operational mode control:
 
 - **Operational Modes:**
   - `TOOL_HANDLING` *(Default)*: Automated tray retrieval (`pick_tool`), affordance grasp estimation, sterile handover, and parking (`park_arm`).
@@ -298,7 +298,7 @@ The test prompt console (`test/test_monitor_prompt.py`) provides operators with 
   - **Return to `TOOL_HANDLING`:** Send `park_arm` (e.g., `--park-arm` or `"park arm"`). Moves to `home_pose`, clears `held_tool`, switches mode back to `TOOL_HANDLING`, and restores `IDLE` (also recovers from `FAULT` or `EMERGENCY`).
 - **CLI Mode Argument:** Optionally pre-set the local mode check on the CLI:
   ```bash
-  python test/test_monitor_prompt.py --mode TOOL_HANDLING --pick-tool scalpel
+  python tools/monitor_prompt.py --mode TOOL_HANDLING --pick-tool scalpel
   ```
 
 ---
@@ -322,7 +322,7 @@ Available console commands: `tray`, `home`, `open`, `close`, `status`, `exit`.
 ### Automated Kinematics & Linkage Verification
 
 ```bash
-pytest test/test_mujoco_sim.py -v
+pytest test/integration/test_mujoco_sim.py -v
 ```
 
 Validates model loading (19 DoF, 7 actuators), forward kinematics / TCP pose computation, RG-2 linkage stroke, and smooth trajectory execution to `tray` and `home` poses.

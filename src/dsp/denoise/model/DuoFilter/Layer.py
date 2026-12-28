@@ -2,9 +2,6 @@ import torch
 from torch import nn, Tensor
 import torch.nn.functional as F
 from typing import Tuple, Optional
-from src.dsp.denoise.model.DuoFilter.ERBFilterBank import ERBFilterBank
-from src.dsp.denoise.model.DuoFilter.EMANorm import CausalEmaNorm
-
 
 def get_groups(channels: int, max_groups: int = 4) -> int:
     """Finds the largest valid divisor of channels <= max_groups for GroupNorm"""

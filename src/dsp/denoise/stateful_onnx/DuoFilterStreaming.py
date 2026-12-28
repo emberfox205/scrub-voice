@@ -16,9 +16,13 @@ class DuoFilterStreaming(nn.Module):
        eliminating long-decay variance lag and inter-speech volume squashing.
     2. 0.5s Chunk-Preserved Dynamics: With T=32 frames, GroupNorm has ample temporal
        context to compute stable variance across harmonics and pauses, preserving speech.
-    3. Stateful Causal Convolutions: Uses StatefulCausalDepthwiseConv2d for enc0, enc1,
-       enc2, enc3, and conv_glu to maintain continuous past 2-frame history caches.
+    3. Stateful Causal Convolutions: Uses StatefulCausalDepthwiseConv2d for enc0 (kt=3)
+       and conv_glu (kt=3) to maintain continuous past 2-frame history caches.
+       enc1, enc2, and enc3 use 1D frequency convolutions (kt=1) and are stateless in time.
     4. Stateful Recurrent Bottleneck: Passes temporal Uni-GRU hidden states across chunks.
+    5. SM-DM Support: When base_model.use_sm_dm is True, applies full CRM on 0–2 kHz
+       (bins 0..63) and magnitude-only ERB gain on 2–8 kHz (bins 64..256) to preserve
+       high-frequency phase.
     """
 
     def __init__(self, base_model: nn.Module):
@@ -26,21 +30,12 @@ class DuoFilterStreaming(nn.Module):
         self.base = base_model
         self.base.eval()
 
-        # Wrap each causal depthwise conv with StatefulCausalDepthwiseConv2d
+        # Wrap temporal causal depthwise conv (enc0 has kt=3; enc1/enc2/enc3 have kt=1)
         self.stateful_enc0 = StatefulCausalDepthwiseConv2d.from_causal_dwconv(
             self.base.enc0.depthwise
         )
-        self.stateful_enc1 = StatefulCausalDepthwiseConv2d.from_causal_dwconv(
-            self.base.enc1.depthwise
-        )
-        self.stateful_enc2 = StatefulCausalDepthwiseConv2d.from_causal_dwconv(
-            self.base.enc2.depthwise
-        )
-        self.stateful_enc3 = StatefulCausalDepthwiseConv2d.from_causal_dwconv(
-            self.base.enc3.depthwise
-        )
 
-        # Bottleneck CausalConvGLU depthwise layer (Conv2d is inside dwconv[1])
+        # Bottleneck CausalConvGLU depthwise layer (Conv2d is inside dwconv[1], kt=3)
         glu = self.base.bottleneck.conv_glu
         self.stateful_glu = StatefulCausalDepthwiseConv2d(
             dwconv=glu.dwconv[1],
@@ -53,21 +48,15 @@ class DuoFilterStreaming(nn.Module):
         self,
         noisy_frame: Tensor,  # [B, 2, T, 257] (Yr, Yi) where T=32 for 0.5s chunk
         enc0_cache: Tensor,   # [B, 9, 2, 128]
-        enc1_cache: Tensor,   # [B, 64, 2, 128]
-        enc2_cache: Tensor,   # [B, 64, 2, 64]
-        enc3_cache: Tensor,   # [B, 64, 2, 32]
         glu_cache: Tensor,    # [B, 64, 2, 16]
         gru_state: Tensor,    # [1, B * 16, 64]
-    ) -> Tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
+    ) -> Tuple[Tensor, Tensor, Tensor, Tensor]:
         """
         Processes an STFT chunk (e.g. T=32 frames) and updates temporal recurrent caches.
 
         Returns:
             enh_frame:      [B, 2, T, 257] (Enhanced Real, Imag)
             next_enc0:      [B, 9, 2, 128]
-            next_enc1:      [B, 64, 2, 128]
-            next_enc2:      [B, 64, 2, 64]
-            next_enc3:      [B, 64, 2, 32]
             next_glu:       [B, 64, 2, 16]
             next_gru:       [1, B * 16, 64]
         """
@@ -85,18 +74,12 @@ class DuoFilterStreaming(nn.Module):
         w2 = x_pad[:, :, :, 2:]    # right neighbor
         feat_sfe = torch.stack([w0, w1, w2], dim=2).flatten(1, 2)  # [B, 9, T, 128]
 
-        # 3. Stateful Causal Encoder Convolutions (using StatefulCausalDepthwiseConv2d)
+        # 3. Causal Encoder (enc0 stateful kt=3; enc1/enc2/enc3 stateless frequency-only kt=1)
         dw0, next_enc0 = self.stateful_enc0(feat_sfe, enc0_cache)
         x0 = self.base.enc0.pointwise(dw0)
-
-        dw1, next_enc1 = self.stateful_enc1(x0, enc1_cache)
-        x1 = self.base.enc1.pointwise(dw1)
-
-        dw2, next_enc2 = self.stateful_enc2(x1, enc2_cache)
-        x2 = self.base.enc2.pointwise(dw2)
-
-        dw3, next_enc3 = self.stateful_enc3(x2, enc3_cache)
-        x3 = self.base.enc3.pointwise(dw3)
+        x1 = self.base.enc1(x0)
+        x2 = self.base.enc2(x1)
+        x3 = self.base.enc3(x2)
 
         # 4. Dilated-Recurrent Bottleneck
         # Parallel Frequency Path via ADCB (operates across F=16 independently per frame)
@@ -125,20 +108,41 @@ class DuoFilterStreaming(nn.Module):
 
         # 6. Amplified Tanh Complex Subband Masking: [-beta, beta]
         crm_sub = self.base.beta * torch.tanh(self.base.final_conv(d0) / self.base.beta)
-        crm_full = self.base.erb.bs(crm_sub)
-        Mr, Mi = crm_full[:, 0], crm_full[:, 1]
 
-        # 7. Complex Ratio Masking Synthesis
-        Sr = Yr * Mr - Yi * Mi
-        Si = Yr * Mi + Yi * Mr
+        # 7. Masking Synthesis (Full-Band CRM vs. SM-DM)
+        if not self.base.use_sm_dm:
+            crm_full = self.base.erb.bs(crm_sub)
+            Mr, Mi = crm_full[:, 0], crm_full[:, 1]
+            Sr = Yr * Mr - Yi * Mi
+            Si = Yr * Mi + Yi * Mr
+        else:
+            # SM-DM: Subband Magnitude Decoupled Masking
+            # Low-Band (0 - 2 kHz, bins 0..63): Full Complex Ratio Masking (CRM)
+            y_low_r = Yr[:, :, :64]
+            y_low_i = Yi[:, :, :64]
+            m_low_r = crm_sub[:, 0, :, :64]
+            m_low_i = crm_sub[:, 1, :, :64]
+
+            s_low_r = y_low_r * m_low_r - y_low_i * m_low_i
+            s_low_i = y_low_r * m_low_i + y_low_i * m_low_r
+
+            # High-Band (2 - 8 kHz, subbands 64..127 -> bins 64..256): Magnitude-Only Scaling
+            m_high_r = crm_sub[:, 0, :, 64:]
+            m_high_i = crm_sub[:, 1, :, 64:]
+            g_erb = torch.sqrt(m_high_r.pow(2) + m_high_i.pow(2) + 1e-8)  # [B, T, 64]
+            g_linear = torch.matmul(g_erb, self.base.erb.bs_matrix.t())   # [B, T, 193]
+
+            s_high_r = Yr[:, :, 64:] * g_linear
+            s_high_i = Yi[:, :, 64:] * g_linear
+
+            Sr = torch.cat([s_low_r, s_high_r], dim=-1)  # [B, T, 257]
+            Si = torch.cat([s_low_i, s_high_i], dim=-1)  # [B, T, 257]
+
         enh_frame = torch.stack([Sr, Si], dim=1)  # [B, 2, T, 257]
 
         return (
             enh_frame,
             next_enc0,
-            next_enc1,
-            next_enc2,
-            next_enc3,
             next_glu,
             next_gru,
         )

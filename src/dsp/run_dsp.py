@@ -2,20 +2,31 @@
 
 Streams 0.5s mono float32 chunks (16 kHz, 8000 samples) to the ASR stage via ZeroMQ PUSH socket.
 
-Architecture:
-  Gate 1: Silero VAD (voice activity detection)
-  Gate 2: SRP-PHAT localizer (speaker direction of arrival)
-  Mod 3:  DAS beamformer (constructive spatial filtering)
-  Mod 4:  DeepFilterNet ONNX denoiser (neural noise suppression)
+Two-Thread Decoupled Architecture (Week 13):
+  Thread 1 — Real-Time Spatial Loop (hard < 500 ms ALSA budget):
+    Gate 1: Silero VAD (voice activity detection)
+    Gate 2: SRP-PHAT + CLEAN localizer (up to max_sources=4 simultaneous speakers)
+    Mod 3:  DAS beamformer + Soft Wiener masking
+    -> Pushes lightweight StagePacket into a bounded FIFO queue (maxsize=10, <= 1.3 MB RAM).
+
+  Thread 2 — Async Fail-Closed Biometric & Output Worker:
+    Gate 4: ECAPA-TDNN TargetSpeakerGate (optional, --doctor-gate): fail-closed
+            initial verification (1.5 s), rolling sliding-window re-verification (2.5 s),
+            early flush on silence for short commands, and fail-closed reset on utterance end.
+    Mod 4:  Neural denoiser (DuoFilter stateful ONNX by default, Doctor stream only)
+    Output: ZeroMQ PUSH socket to ASR (exclusively owned by Thread 2).
 
 Address:
   SCRUB_AUDIO_ADDR: ZeroMQ socket where ASR binds PULL and DSP connects PUSH.
                     (default ipc:///tmp/scrub_audio.ipc)
 """
 
+from __future__ import annotations
+
 import argparse
 import logging
 import os
+import queue
 import sys
 import time
 from pathlib import Path
@@ -23,7 +34,6 @@ from typing import Optional
 
 import numpy as np
 import orjson
-import soundfile as sf
 import zmq
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -41,14 +51,20 @@ try:
 except ImportError:
     DuoFilterDenoiser = None  # type: ignore
 from src.dsp.denoise.stateful_onnx.duofilter_streaming_denoiser import DuoFilterStreamingDenoiser
+from dsp.source.async_worker import AsyncOutputWorker, StagePacket, enqueue_bounded
 from dsp.source.audio_streamer import AudioStreamer
 from dsp.source.beamformer import DASBeamformer
+from dsp.source.circuit_framing_config import AudioFramingConfig, CircularMicrophoneArray
+from dsp.source.enroll_doctor import DoctorEnroller
 from dsp.source.localizer import SRPLocalizer
+from dsp.source.speaker_verifier import SpeakerVerifier
+from dsp.source.target_speaker_gate import TargetSpeakerGate
 from dsp.source.vad import SileroVAD
 
 DEFAULT_AUDIO_ADDR = os.getenv("SCRUB_AUDIO_ADDR", "ipc:///tmp/scrub_audio.ipc")
 SAMPLE_RATE = 16000
 CHUNK_DURATION = 0.5
+DOCTOR_PROFILE_PATH = REPO_ROOT / "src" / "dsp" / "models" / "ecapa_tdnn" / "doctor_profile.npy"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] [DSP] %(message)s")
 logger = logging.getLogger("dsp")
@@ -85,20 +101,29 @@ def run_dsp_service(
     vad_threshold: float = 0.5,
     realtime: bool = True,
     loop: bool = False,
-    atten_lim_db: Optional[float] = 20.0,
-    split_band_hz: Optional[float] = 2500.0,
+    atten_lim_db: Optional[float] = None,
+    split_band_hz: Optional[float] = None,
     silence_hangover_sec: float = 1.5,
-    continuous_slope: bool = True,
+    continuous_slope: bool = False,
     f_low: float = 1000.0,
     f_high: float = 3000.0,
     atten_low_db: float = 12.0,
     atten_high_db: float = 0.0,
-    dither_dbfs: Optional[float] = -65.0,
-    enable_snr_blend: bool = True,
+    dither_dbfs: Optional[float] = None,
+    enable_snr_blend: bool = False,
     snr_low_db: float = 8.0,
     snr_high_db: float = 18.0,
+    doctor_gate: bool = False,
+    doctor_threshold: float = 0.40,
+    doctor_profile: Path = DOCTOR_PROFILE_PATH,
+    re_enroll: bool = False,
+    max_sources: int = 4,
+    sliding_window_chunks: int = 5,
+    queue_maxsize: int = 10,
+    frame_budget_ms: float = 400.0,
+    preroll: bool = True,
 ) -> None:
-    """Run the DSP streaming loop."""
+    """Run the 2-thread decoupled DSP streaming service."""
     logger.info("Initializing DSP subsystems...")
     vad = SileroVAD(sample_rate=SAMPLE_RATE, threshold=vad_threshold)
 
@@ -109,12 +134,53 @@ def run_dsp_service(
 
     localizer = None
     beamformer = None
+    preroll_beamformer = None
     if use_spatial:
-        localizer = SRPLocalizer(sample_rate=SAMPLE_RATE, radius=0.04625, par_threshold=1.15)
+        geometry = CircularMicrophoneArray(radius=0.04625)
+        framing = AudioFramingConfig(sample_rate=SAMPLE_RATE)
+        localizer = SRPLocalizer(
+            geometry=geometry,
+            framing=framing,
+            par_threshold=1.15,
+            max_sources=max_sources,
+        )
         _ = localizer.localize(dummy_multichannel)
-        beamformer = DASBeamformer(sample_rate=SAMPLE_RATE, radius=0.04625)
+        beamformer = DASBeamformer(geometry=geometry, framing=framing)
         _ = beamformer.beamform(dummy_multichannel, target_angles=0.0)
-        logger.info("Spatial localizer and DAS beamformer initialized.")
+        beamformer.reset_state()
+        # Dedicated beamformer instance for Thread 2 pre-roll steering (zero shared state with Thread 1)
+        preroll_beamformer = DASBeamformer(geometry=geometry, framing=framing)
+        logger.info(f"Spatial localizer (max_sources={max_sources}) and DAS beamformer initialized.")
+
+    gate = None
+    verifier = None
+    if doctor_gate:
+        if localizer is None or beamformer is None:
+            raise ValueError("--doctor-gate needs the spatial stages; drop --no-spatial.")
+        if (not Path(doctor_profile).exists() or re_enroll) and wav_path is not None:
+            raise FileNotFoundError(
+                f"Doctor profile missing or --re-enroll requested in offline WAV mode: {doctor_profile}."
+            )
+        verifier = SpeakerVerifier(sample_rate=SAMPLE_RATE, similarity_threshold=doctor_threshold)
+        _ = verifier.extract_embedding(dummy_multichannel[0])
+        if Path(doctor_profile).exists() and not re_enroll:
+            gate = TargetSpeakerGate(
+                verifier=verifier,
+                doctor_embedding=DoctorEnroller.load_profile(doctor_profile),
+                max_tracks=max_sources,
+                max_ttl_frames=4,
+                tolerance_deg=15.0,
+                verification_chunks=3,
+                sliding_window_chunks=sliding_window_chunks,
+                max_ecapa_per_frame=1,
+            )
+            logger.info(
+                f"Doctor gate ON (ECAPA threshold {doctor_threshold}, max_tracks={max_sources}, "
+                f"sliding_window={sliding_window_chunks * CHUNK_DURATION:.1f}s, profile={doctor_profile})."
+            )
+        else:
+            reason = "--re-enroll requested" if re_enroll else f"no profile at {doctor_profile}"
+            logger.info(f"Doctor gate pending ({reason}); will run live zero-restart enrollment once ALSA opens.")
 
     denoiser = None
     if use_denoiser:
@@ -136,10 +202,11 @@ def run_dsp_service(
                 snr_low_db=snr_low_db,
                 snr_high_db=snr_high_db,
             )
-            # Warmup denoiser
             _ = denoiser.enhance_chunk(dummy_multichannel[0])
+            denoiser.reset_states()
             logger.info(
-                f"Stateful DuoFilter ONNX denoiser initialized (continuous_slope={continuous_slope}, atten_low_db={atten_low_db} dB, dither={dither_dbfs} dBFS, snr_blend={enable_snr_blend})."
+                f"Stateful DuoFilter ONNX denoiser initialized (continuous_slope={continuous_slope}, "
+                f"atten_low_db={atten_low_db} dB, dither={dither_dbfs} dBFS, snr_blend={enable_snr_blend})."
             )
         elif dtype == "duofilter_stateless":
             denoiser_model = REPO_ROOT / "src" / "dsp" / "denoise" / "onnx" / "duofilter.onnx"
@@ -160,21 +227,18 @@ def run_dsp_service(
                 snr_low_db=snr_low_db,
                 snr_high_db=snr_high_db,
             )
-            # Warmup denoiser
             _ = denoiser.enhance(dummy_multichannel[0])
             logger.info(
-                f"Stateless DuoFilter ONNX denoiser initialized (continuous_slope={continuous_slope}, atten_low_db={atten_low_db} dB, dither={dither_dbfs} dBFS, snr_blend={enable_snr_blend})."
+                f"Stateless DuoFilter ONNX denoiser initialized (continuous_slope={continuous_slope}, "
+                f"atten_low_db={atten_low_db} dB, dither={dither_dbfs} dBFS, snr_blend={enable_snr_blend})."
             )
         elif dtype == "gtcrn":
             denoiser_model = REPO_ROOT / "src" / "dsp" / "denoise" / "onnx" / "gtcrn_simple.onnx"
             denoiser = GTCRNDenoiser(model_path=denoiser_model, threads=1)
-            # Warmup denoiser
             _ = denoiser.enhance(dummy_multichannel[0])
             logger.info("GTCRN ONNX denoiser initialized.")
         elif dtype == "deepfilter":
             denoiser_model = REPO_ROOT / "src" / "dsp" / "denoise" / "onnx" / "deepfilternet.onnx"
-            if not denoiser_model.exists():
-                denoiser_model = REPO_ROOT / "src" / "dsp" / "denoise" / "deepfilternet.onnx"
             denoiser = DeepFilterDenoiser(
                 model_path=denoiser_model,
                 threads=1,
@@ -190,18 +254,20 @@ def run_dsp_service(
                 snr_low_db=snr_low_db,
                 snr_high_db=snr_high_db,
             )
-            # Warmup denoiser
             _ = denoiser.enhance(dummy_multichannel[0])
             logger.info(
-                f"DeepFilterNet ONNX denoiser initialized (continuous_slope={continuous_slope}, atten_low_db={atten_low_db} dB, dither={dither_dbfs} dBFS, snr_blend={enable_snr_blend})."
+                f"DeepFilterNet ONNX denoiser initialized (continuous_slope={continuous_slope}, "
+                f"atten_low_db={atten_low_db} dB, dither={dither_dbfs} dBFS, snr_blend={enable_snr_blend})."
             )
         else:
-            raise ValueError(f"Unknown denoiser type: {denoiser_type}. Supported: 'duofilter', 'duofilter_stateless', 'gtcrn', 'deepfilter'")
+            raise ValueError(
+                f"Unknown denoiser type: {denoiser_type}. Supported: 'duofilter', 'duofilter_stateless', 'gtcrn', 'deepfilter'"
+            )
 
     context, push = connect_push_socket(audio_addr)
 
     mode_desc = f"Simulating from WAV: {wav_path}" if wav_path else f"Live hardware: {device}"
-    logger.info(f"DSP active. {mode_desc} -> Streaming to {audio_addr}")
+    logger.info(f"DSP active (2-thread async, queue_maxsize={queue_maxsize}). {mode_desc} -> Streaming to {audio_addr}")
 
     streamer = AudioStreamer(
         device=device,
@@ -212,101 +278,244 @@ def run_dsp_service(
         loop=loop,
     )
 
-    in_speech = False
-    silence_chunks = 0
+    def denoise(mono_audio: np.ndarray, is_speech: bool) -> np.ndarray:
+        if denoiser is None:
+            return mono_audio
+        if hasattr(denoiser, "enhance_chunk"):
+            try:
+                return denoiser.enhance_chunk(mono_audio, is_speech=is_speech)
+            except TypeError:
+                return denoiser.enhance_chunk(mono_audio)
+        return denoiser.enhance(mono_audio)
+
+    def reset_denoiser() -> None:
+        if denoiser is not None and hasattr(denoiser, "reset_states"):
+            denoiser.reset_states()
+
+    def send_chunk(clean_chunk: np.ndarray, capture_time: float) -> None:
+        header = {"type": "chunk", "capture_time": capture_time}
+        push.send_multipart([orjson.dumps(header), clean_chunk.astype(np.float32).tobytes()])
+
+    def send_end() -> None:
+        push.send_multipart([orjson.dumps({"type": "end"})])
+
+    def beamform_preroll(raw_chunk: np.ndarray, angle: float) -> np.ndarray:
+        assert preroll_beamformer is not None
+        out = preroll_beamformer.beamform(raw_chunk, target_angles=float(angle))
+        preroll_beamformer.reset_state()
+        return out
+
+    dropped_packets = 0
+    pkt_queue: "queue.Queue[Optional[StagePacket]]" = queue.Queue(maxsize=max(1, queue_maxsize))
     hangover_silence_chunks = max(1, int(round(silence_hangover_sec / CHUNK_DURATION)))
+    worker: Optional[AsyncOutputWorker] = None
+
+    # Ungated mode state (owned exclusively by Thread 1)
+    ungated_in_speech = False
+    ungated_silence_chunks = 0
+    preroll_raw: Optional[tuple[np.ndarray, float]] = None
     chunk_index = 0
+
+    def push_packet(packet: StagePacket) -> None:
+        nonlocal dropped_packets
+        if enqueue_bounded(pkt_queue, packet):
+            dropped_packets += 1
+            logger.warning(
+                f"Stage 1->2 FIFO queue full (maxsize={queue_maxsize}); dropped oldest packet "
+                f"(total_dropped={dropped_packets})."
+            )
 
     try:
         with streamer:
+            if doctor_gate and gate is None:
+                logger.info("Starting live Doctor enrollment on active stream (speak ~3.5s)...")
+                doctor_embedding = DoctorEnroller.load_or_enroll(
+                    streamer=streamer,
+                    verifier=verifier,
+                    vad=vad,
+                    path=doctor_profile,
+                    sample_rate=SAMPLE_RATE,
+                    overwrite=re_enroll,
+                )
+                gate = TargetSpeakerGate(
+                    verifier=verifier,
+                    doctor_embedding=doctor_embedding,
+                    max_tracks=max_sources,
+                    max_ttl_frames=4,
+                    tolerance_deg=15.0,
+                    verification_chunks=3,
+                    sliding_window_chunks=sliding_window_chunks,
+                    max_ecapa_per_frame=1,
+                )
+                logger.info(
+                    f"Doctor enrolled & gate ON (ECAPA threshold {doctor_threshold}, "
+                    f"max_tracks={max_sources}, sliding_window={sliding_window_chunks * CHUNK_DURATION:.1f}s)."
+                )
+
+            worker = AsyncOutputWorker(
+                pkt_queue=pkt_queue,
+                send_chunk_fn=send_chunk,
+                send_end_fn=send_end,
+                denoise_fn=denoise,
+                reset_denoiser_fn=reset_denoiser,
+                gate=gate,
+                preroll_beamform_fn=beamform_preroll if preroll_beamformer is not None else None,
+                hangover_silence_chunks=hangover_silence_chunks,
+            )
+            worker.start()
+
             while True:
+                if worker.exception is not None:
+                    raise worker.exception
+
                 try:
                     chunk = streamer.read_chunk()
                 except EOFError:
                     logger.info("Stream source reached EOF.")
-                    if in_speech:
-                        push.send_multipart([orjson.dumps({"type": "end"})])
-                        in_speech = False
+                    if gate is not None:
+                        pkt_queue.put(StagePacket(kind="flush_eof", chunk_index=chunk_index, capture_time=time.time()))
+                    elif ungated_in_speech:
+                        pkt_queue.put(StagePacket(kind="end", chunk_index=chunk_index, capture_time=time.time()))
+                        ungated_in_speech = False
                     break
 
                 chunk_index += 1
                 capture_time = time.time()
 
                 # Gate 1: Voice Activity Detection
-                t0 = time.perf_counter()
                 is_speech = vad.is_speech_active(chunk)
-                t_vad = (time.perf_counter() - t0) * 1000
 
-                vad_status_desc = "SPEECH"
-                if not is_speech:
-                    if in_speech:
-                        silence_chunks += 1
-                        if silence_chunks > hangover_silence_chunks:
-                            # Speech genuinely ended after sustained silence: send 'end' message to trigger final ASR transcription
-                            push.send_multipart([orjson.dumps({"type": "end"})])
-                            in_speech = False
-                            silence_chunks = 0
-                            logger.info(
-                                f"Chunk #{chunk_index:04d} | VAD: SILENCE ({t_vad:.1f}ms) -> Sent END to ASR (silence >= {silence_hangover_sec:.1f}s)"
+                if gate is not None:
+                    # ----------------------------------------------------------
+                    # Doctor-gated Stage 1: Real-Time Spatial Loop (< 500 ms)
+                    # ----------------------------------------------------------
+                    if not is_speech:
+                        pre = (chunk, capture_time) if preroll else None
+                        if preroll:
+                            preroll_raw = pre
+                        push_packet(
+                            StagePacket(
+                                kind="silence",
+                                chunk_index=chunk_index,
+                                capture_time=capture_time,
+                                preroll_raw=pre,
                             )
-                            continue
-                        else:
-                            # Within silence hangover window: keep utterance alive and stream audio chunk
-                            vad_status_desc = f"SILENCE-HANGOVER ({silence_chunks}/{hangover_silence_chunks})"
-                    else:
+                        )
                         continue
-                else:
-                    in_speech = True
-                    silence_chunks = 0
 
-                # Gate 2 & Mod 3: Spatial Localizer & DAS Beamformer
-                mono_audio = None
-                angle_desc = "omni"
+                    assert localizer is not None and beamformer is not None
+                    detected_angles, _ = localizer.localize(chunk)
+                    if detected_angles:
+                        streams = beamformer.beamform(chunk, target_angles=detected_angles)
+                        pre = preroll_raw
+                        preroll_raw = None
+                        push_packet(
+                            StagePacket(
+                                kind="speech",
+                                chunk_index=chunk_index,
+                                capture_time=capture_time,
+                                angles=list(detected_angles),
+                                streams=list(streams),
+                                preroll_raw=pre,
+                            )
+                        )
+                    else:
+                        preroll_raw = None
+                        push_packet(
+                            StagePacket(
+                                kind="silence",
+                                chunk_index=chunk_index,
+                                capture_time=capture_time,
+                            )
+                        )
+                    continue
+
+                # --------------------------------------------------------------
+                # Ungated Stage 1: VAD + Spatial -> Async DuoFilter + ZMQ Worker
+                # --------------------------------------------------------------
+                onset = False
+                if not is_speech:
+                    if not ungated_in_speech:
+                        if preroll:
+                            preroll_raw = (chunk, capture_time)
+                        continue
+                    if ungated_silence_chunks + 1 > hangover_silence_chunks:
+                        ungated_in_speech = False
+                        ungated_silence_chunks = 0
+                        if preroll:
+                            preroll_raw = (chunk, capture_time)
+                        push_packet(
+                            StagePacket(
+                                kind="end",
+                                chunk_index=chunk_index,
+                                capture_time=capture_time,
+                            )
+                        )
+                        continue
+                    ungated_silence_chunks += 1
+                else:
+                    onset = not ungated_in_speech
+                    ungated_in_speech = True
+                    ungated_silence_chunks = 0
+
+                pre = preroll_raw if onset else None
+                preroll_raw = None
+
+                steer = None
                 if use_spatial and localizer is not None and beamformer is not None:
                     detected_angles, _ = localizer.localize(chunk)
                     if detected_angles:
-                        angle_desc = f"{detected_angles[0]:.1f}°"
-                        mono_audio = beamformer.beamform(chunk, target_angles=detected_angles[0])
-                    else:
-                        angle_desc = "diffuse"
-                        mono_audio = np.mean(chunk, axis=0)
-                else:
-                    mono_audio = np.mean(chunk, axis=0)
+                        steer = detected_angles[0]
 
-                # Mod 4: Neural Denoiser
-                if denoiser is not None:
-                    if hasattr(denoiser, "enhance_chunk"):
-                        try:
-                            clean_chunk = denoiser.enhance_chunk(mono_audio, is_speech=is_speech)
-                        except TypeError:
-                            clean_chunk = denoiser.enhance_chunk(mono_audio)
-                    else:
-                        clean_chunk = denoiser.enhance(mono_audio)
-                else:
-                    clean_chunk = mono_audio
+                if pre is not None:
+                    pre_audio = (
+                        beamformer.beamform(pre[0], target_angles=steer)
+                        if (steer is not None and beamformer is not None)
+                        else vad.select_reference_channel(pre[0])
+                    )
+                    push_packet(
+                        StagePacket(
+                            kind="direct_chunk",
+                            chunk_index=chunk_index,
+                            capture_time=pre[1],
+                            mono_audio=pre_audio,
+                            is_speech=True,
+                        )
+                    )
 
-                # Compute dB attenuation applied by DeepFilterNet
-                rms_in = float(np.sqrt(np.mean(mono_audio**2)))
-                rms_out = float(np.sqrt(np.mean(clean_chunk**2)))
-                chunk_db = 20 * np.log10((rms_out + 1e-9) / (rms_in + 1e-9))
-
-                header = {"type": "chunk", "capture_time": capture_time}
-                push.send_multipart([orjson.dumps(header), clean_chunk.astype(np.float32).tobytes()])
-                logger.info(
-                    f"Chunk #{chunk_index:04d} | VAD: {vad_status_desc} ({t_vad:.1f}ms) | Angle: {angle_desc} | Denoise: {chunk_db:+.1f}dB -> Pushed 8000 samples to ASR"
+                mono_audio = (
+                    beamformer.beamform(chunk, target_angles=steer)
+                    if (steer is not None and beamformer is not None)
+                    else vad.select_reference_channel(chunk)
+                )
+                push_packet(
+                    StagePacket(
+                        kind="direct_chunk",
+                        chunk_index=chunk_index,
+                        capture_time=capture_time,
+                        mono_audio=mono_audio,
+                        is_speech=is_speech,
+                    )
                 )
 
     except KeyboardInterrupt:
         logger.info("DSP service interrupted by user.")
     finally:
-        if in_speech:
-            try:
-                push.send_multipart([orjson.dumps({"type": "end"})], flags=zmq.NOBLOCK)
-            except Exception:
-                pass
+        if worker is not None:
+            # Signal clean worker shutdown via sentinel None
+            while True:
+                try:
+                    pkt_queue.put(None, timeout=0.5)
+                    break
+                except queue.Full:
+                    try:
+                        pkt_queue.get_nowait()
+                    except queue.Empty:
+                        pass
+            worker.join(timeout=10.0)
         push.close(linger=500)
         context.term()
-        logger.info("DSP service stopped.")
+        logger.info(f"DSP service stopped (dropped_packets={dropped_packets}).")
 
 
 def main() -> None:
@@ -328,14 +537,14 @@ def main() -> None:
     parser.add_argument(
         "--atten-lim-db",
         type=float,
-        default=20.0,
-        help="Attenuation limit in dB (default: 20.0 to preserve natural acoustic floor for ASR, or >= 100 for full suppression)",
+        default=None,
+        help="Optional attenuation limit in dB (default: None to use raw model output)",
     )
     parser.add_argument(
         "--split-band-hz",
         type=float,
-        default=2500.0,
-        help="Split-band frequency in Hz (default: 2500.0 to shield consonants for ASR, or 0 / >= 8000 to disable)",
+        default=None,
+        help="Optional split-band frequency in Hz (default: None to disable)",
     )
     parser.add_argument(
         "--silence-hangover-sec",
@@ -370,22 +579,76 @@ def main() -> None:
     parser.add_argument(
         "--dither-dbfs",
         type=float,
-        default=-65.0,
-        help="Micro-dither floor in dBFS for Kaldi CMVN stabilization (default: -65.0 dBFS)",
+        default=None,
+        help="Optional micro-dither floor in dBFS for Kaldi CMVN stabilization (default: None to disable)",
+    )
+    parser.add_argument(
+        "--continuous-slope",
+        dest="continuous_slope",
+        action="store_true",
+        help="Enable legacy continuous psychoacoustic slope gain floor",
     )
     parser.add_argument(
         "--no-continuous-slope",
         dest="continuous_slope",
         action="store_false",
-        help="Disable continuous slope and revert to legacy split-band filter",
+        help="Disable continuous slope gain floor (default)",
+    )
+    parser.add_argument(
+        "--snr-blend",
+        dest="snr_blend",
+        action="store_true",
+        help="Enable soft-knee SNR dynamic blending",
     )
     parser.add_argument(
         "--no-snr-blend",
         dest="snr_blend",
         action="store_false",
-        help="Disable soft-knee SNR dynamic blending",
+        help="Disable soft-knee SNR dynamic blending (default)",
     )
-    parser.set_defaults(denoise=True, spatial=True, realtime=True, continuous_slope=True, snr_blend=True)
+    parser.add_argument(
+        "--doctor-gate",
+        action="store_true",
+        help="Only forward audio verified as the enrolled doctor (ECAPA-TDNN). Adds ~1.5 s before the first chunk of each utterance.",
+    )
+    parser.add_argument("--doctor-threshold", type=float, default=0.40, help="ECAPA cosine threshold for the doctor gate")
+    parser.add_argument("--doctor-profile", type=Path, default=DOCTOR_PROFILE_PATH, help="Doctor embedding (.npy)")
+    parser.add_argument(
+        "--re-enroll",
+        action="store_true",
+        help="Force live Lead Surgeon re-enrollment on startup, overwriting the existing doctor profile.",
+    )
+    parser.add_argument(
+        "--max-sources",
+        type=int,
+        default=4,
+        help="Maximum simultaneous speakers tracked by SRP-CLEAN and TargetSpeakerGate (default: 4)",
+    )
+    parser.add_argument(
+        "--sliding-window-chunks",
+        type=int,
+        default=5,
+        help="Rolling re-verification window length in 0.5s chunks for latched Doctor tracks (default: 5 = 2.5s)",
+    )
+    parser.add_argument(
+        "--queue-maxsize",
+        type=int,
+        default=10,
+        help="Bounded FIFO queue capacity between Stage 1 and Stage 2 threads (default: 10 chunks = 5.0s)",
+    )
+    parser.add_argument(
+        "--frame-budget-ms",
+        type=float,
+        default=400.0,
+        help="Retained for CLI compatibility (Stage 1/2 are now decoupled across threads).",
+    )
+    parser.add_argument(
+        "--no-preroll",
+        dest="preroll",
+        action="store_false",
+        help="Do not send the silent chunk before speech onset (the onset of the first word is often in it)",
+    )
+    parser.set_defaults(denoise=True, spatial=True, realtime=True, continuous_slope=False, snr_blend=False)
 
     args = parser.parse_args()
     run_dsp_service(
@@ -408,9 +671,17 @@ def main() -> None:
         atten_high_db=args.atten_high_db,
         dither_dbfs=args.dither_dbfs,
         enable_snr_blend=args.snr_blend,
+        doctor_gate=args.doctor_gate,
+        doctor_threshold=args.doctor_threshold,
+        doctor_profile=args.doctor_profile,
+        re_enroll=args.re_enroll,
+        max_sources=args.max_sources,
+        sliding_window_chunks=args.sliding_window_chunks,
+        queue_maxsize=args.queue_maxsize,
+        frame_budget_ms=args.frame_budget_ms,
+        preroll=args.preroll,
     )
 
 
 if __name__ == "__main__":
     main()
-

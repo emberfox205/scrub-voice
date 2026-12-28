@@ -35,6 +35,7 @@ if str(DSP_DIR) not in sys.path:
 from source.audio_streamer import AudioStreamer
 from source.vad import SileroVAD
 from source.localizer import SRPLocalizer
+from source.circuit_framing_config import CircularMicrophoneArray, AudioFramingConfig
 
 # Hardware configuration
 DEVICE = "plughw:seeed8micvoicec,0"
@@ -183,7 +184,9 @@ def run_live_pipeline():
 
     print("\n⏳ [1/2] Warming up Silero VAD & SRP Localizer...")
     vad = SileroVAD(sample_rate=SAMPLE_RATE, threshold=0.35)
-    localizer = SRPLocalizer(sample_rate=SAMPLE_RATE, radius=0.04625, par_threshold=1.15)
+    geometry = CircularMicrophoneArray(radius=0.04625)
+    framing = AudioFramingConfig(sample_rate=SAMPLE_RATE)
+    localizer = SRPLocalizer(geometry=geometry, framing=framing, par_threshold=1.15)
     dummy = np.zeros((6, int(SAMPLE_RATE * CHUNK_DURATION)), dtype=np.float32)
     _ = vad.is_speech_active(dummy)
     _ = localizer.localize(dummy)
