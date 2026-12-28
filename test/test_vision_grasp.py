@@ -194,7 +194,7 @@ def run_interactive(
     target_classes: Optional[List[str]] = None,
     enable_mask: bool = True,
     fps: int = 15,
-    exposure: int = 66000,
+    exposure: int = 16600,
     gain: int = 32,
 ) -> None:
     """Main interactive runner loop."""
@@ -368,7 +368,7 @@ def main():
     parser.add_argument("--classes", type=str, default=None, help="Comma-separated target classes")
     parser.add_argument("--no-mask", action="store_true", help="Disable gripper self-occlusion exclusion mask")
     parser.add_argument("--fps", type=int, default=15, help="Camera stream framerate (default: 15)")
-    parser.add_argument("--exposure", type=int, default=66000, help="Manual exposure in microseconds (default: 66000)")
+    parser.add_argument("--exposure", type=int, default=16600, help="Manual exposure in microseconds (default: 16600)")
     parser.add_argument("--gain", type=int, default=32, help="Sensor hardware gain (default: 32)")
     args = parser.parse_args()
 

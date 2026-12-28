@@ -257,11 +257,15 @@ class TestMonitorPipeline(unittest.TestCase):
             # 1. Root dashboard UI
             res = client.get("/")
             self.assertEqual(res.status_code, 200)
-            self.assertIn("SCRUB-VOICE SURGICAL MONITOR", res.text)
+            self.assertIn("Scrub-Voice Surgical Monitor", res.text)
             self.assertIn("dicomCanvas", res.text)
+            self.assertIn("cavityCanvas", res.text)
             self.assertIn("auditLogTableBody", res.text)
+            self.assertIn("cds-table", res.text)
+            self.assertIn("cds-progress-bar", res.text)
             self.assertNotIn("emergencyOverlay", res.text)
-            self.assertIn("STANDBY / OFFLINE", res.text)
+            self.assertNotIn("(Filler)", res.text)
+            self.assertIn("Offline", res.text)
 
             # 2. Static CSS and JS
             res_css = client.get("/static/style.css")

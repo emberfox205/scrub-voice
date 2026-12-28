@@ -288,12 +288,12 @@ class TestMonitorHandlers(unittest.TestCase):
         state = handle_command(self.state, {"intent": "halt_emergency", "status": "EXECUTE", "slots": {}})
         self.assertTrue(state.emergency_active)
         # Telemetry status is decoupled from command dispatch
-        self.assertEqual(state.telemetry.status, "STANDBY / OFFLINE")
+        self.assertEqual(state.telemetry.status, "OFFLINE")
 
         state = handle_command(state, {"intent": "clear_emergency", "status": "EXECUTE", "slots": {}})
         self.assertTrue(state.emergency_active)
         # Telemetry is decoupled; no arbitrary z coordinate jump
-        self.assertEqual(state.telemetry.status, "STANDBY / OFFLINE")
+        self.assertEqual(state.telemetry.status, "OFFLINE")
         self.assertEqual(state.telemetry.z_mm, 0.0)
 
         state = handle_command(state, {"intent": "park_arm", "status": "EXECUTE", "slots": {}})
@@ -308,8 +308,8 @@ class TestMonitorHandlers(unittest.TestCase):
         # Valid pick_tool updates held tool in UI, leaving actuator telemetry decoupled
         state = handle_command(self.state, {"intent": "pick_tool", "status": "EXECUTE", "slots": {"tool_identifier": "scalpel"}})
         self.assertEqual(state.held_tool, "scalpel")
-        self.assertEqual(state.telemetry.gripper_status, "STANDBY / OFFLINE")
-        self.assertEqual(state.telemetry.status, "STANDBY / OFFLINE")
+        self.assertEqual(state.telemetry.gripper_status, "OFFLINE")
+        self.assertEqual(state.telemetry.status, "OFFLINE")
 
         # Test tweezers
         state = handle_command(state, {"intent": "pick_tool", "status": "EXECUTE", "slots": {"tool_identifier": "tweezers"}})
@@ -328,8 +328,8 @@ class TestMonitorHandlers(unittest.TestCase):
         # park_arm clears held tool in UI
         state = handle_command(state, {"intent": "park_arm", "status": "EXECUTE", "slots": {}})
         self.assertIsNone(state.held_tool)
-        self.assertEqual(state.telemetry.gripper_status, "STANDBY / OFFLINE")
-        self.assertEqual(state.telemetry.status, "STANDBY / OFFLINE")
+        self.assertEqual(state.telemetry.gripper_status, "OFFLINE")
+        self.assertEqual(state.telemetry.status, "OFFLINE")
 
     # --- Safety & Edge Cases ---
 
@@ -360,7 +360,7 @@ class TestMonitorHandlers(unittest.TestCase):
         self.assertEqual(hydrated.current_slice, 1)
         self.assertEqual(hydrated.zoom_factor, 1.0)
         self.assertEqual(hydrated.recent_milestones, [])
-        self.assertEqual(hydrated.telemetry.status, "STANDBY / OFFLINE")
+        self.assertEqual(hydrated.telemetry.status, "OFFLINE")
 
 
 if __name__ == "__main__":

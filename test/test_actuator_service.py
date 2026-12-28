@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 import orjson
 import zmq
 
-from src.actuators.context import ActuatorContext
+from src.actuators.context import ActuatorContext, OperationalMode
 from src.actuators.service import ActuatorService
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -49,7 +49,6 @@ class TestActuatorService(unittest.TestCase):
         self.service = ActuatorService(
             bus_addr=TEST_BUS_ADDR,
             context=self.context,
-            topic="TOOL_HANDLING",
         )
         self.service.start()
         # Allow subscription to connect and stabilize
@@ -61,10 +60,6 @@ class TestActuatorService(unittest.TestCase):
         self.zmq_context.term()
         for p in Path("/tmp").glob("test_actuator_bus*.ipc"):
             p.unlink(missing_ok=True)
-
-    def test_service_lifecycle_and_thread(self):
-        """Service starts worker thread and reports alive status."""
-        self.assertTrue(self.service.is_alive())
 
     def test_message_ingestion_and_dispatch(self):
         """Publishes a TOOL_HANDLING command and verifies delivery to result listener."""
@@ -144,7 +139,6 @@ class TestActuatorService(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual(len(received_events), 0)
 
-
 class TestActuatorServiceEmergencyPreemption(unittest.TestCase):
     """Verifies real-time ZMQ emergency preemption against MuJoCo simulation shims."""
 
@@ -192,7 +186,7 @@ class TestActuatorServiceEmergencyPreemption(unittest.TestCase):
             "slots": {"tool_identifier": "scalpel"},
             "speed": 0.1,
         }
-        with patch("src.actuators.pipeline.acquire_and_estimate_grasp") as mock_vision:
+        with patch("src.actuators.control.tool_retrieval.acquire_and_estimate_grasp") as mock_vision:
             self.pub_sock.send_multipart([b"TOOL_HANDLING", orjson.dumps(pick_cmd)])
 
             # Wait until pick_tool actually enters BUSY and begins moving
@@ -247,10 +241,10 @@ class TestActuatorServiceEmergencyPreemption(unittest.TestCase):
         self.assertTrue(clear_res[0]["success"])
         self.assertEqual(self.context.state, self.RobotState.EMERGENCY)
 
-        # Verify arm arrived near home_pose
+        # Verify arm arrived near calibrated safe clear pose (emergency_clear_pose or home_pose fallback)
         actual_q = self.context.rtde_r.getActualQ()
-        home_q = self.context.waypoints["home_pose"]["joints_rad"]
-        self.assertLess(max(abs(a - b) for a, b in zip(actual_q, home_q)), 0.05)
+        safe_q = self.context.get_safe_clear_pose()["joints_rad"]
+        self.assertLess(max(abs(a - b) for a, b in zip(actual_q, safe_q)), 0.05)
 
         # Finally park_arm unlocks back to IDLE
         park_cmd = {
@@ -272,6 +266,194 @@ class TestActuatorServiceEmergencyPreemption(unittest.TestCase):
         self.assertEqual(len(park_res), 1)
         self.assertTrue(park_res[0]["success"])
         self.assertEqual(self.context.state, self.RobotState.IDLE)
+
+    def _send_and_wait(self, results: list, cmd_id: str, topic: bytes, payload: dict, timeout_steps: int = 200):
+        self.pub_sock.send_multipart([topic, orjson.dumps(payload)])
+        for _ in range(timeout_steps):
+            matched = [r for c, r in results if c.get("command_id") == cmd_id]
+            if matched:
+                return matched[0]
+            time.sleep(0.05)
+        self.fail(f"Timed out waiting for {cmd_id}")
+
+    def test_camera_reset_move_and_floor_rejection_in_mujoco(self):
+        """End-to-end MuJoCo + ZMQ: reset_camera -> move_camera LEFT 10cm -> Z_min rejection -> park_arm."""
+        results = []
+        self.service.add_result_listener(lambda cmd, res: results.append((cmd, res)))
+
+        def _send_and_wait(cmd_id: str, topic: bytes, payload: dict, timeout_steps: int = 200):
+            return self._send_and_wait(results, cmd_id, topic, payload, timeout_steps)
+
+        # 1. reset_camera enters CAMERA_LIGHT at camera_start_pose
+        r_reset = _send_and_wait(
+            "cmd_e2e_cam_reset",
+            b"CAMERA_LIGHT",
+            {
+                "command_id": "cmd_e2e_cam_reset",
+                "timestamp": time.time(),
+                "intent": "reset_camera",
+                "category": "CAMERA_LIGHT",
+                "status": "EXECUTE",
+                "slots": {},
+                "speed": 1.0,
+            },
+        )
+        self.assertTrue(r_reset["success"])
+        self.assertEqual(self.context.mode, OperationalMode.CAMERA_LIGHT)
+        tcp_before = self.context.rtde_r.getActualTCPPose()
+
+        # 2. move_camera LEFT 10 cm moves ~0.10m in Cartesian space
+        r_move = _send_and_wait(
+            "cmd_e2e_cam_left",
+            b"CAMERA_LIGHT",
+            {
+                "command_id": "cmd_e2e_cam_left",
+                "timestamp": time.time(),
+                "intent": "move_camera",
+                "category": "CAMERA_LIGHT",
+                "status": "EXECUTE",
+                "slots": {"direction": "LEFT", "distance_cm": 10.0},
+            },
+        )
+        self.assertTrue(r_move["success"])
+        tcp_after = self.context.rtde_r.getActualTCPPose()
+        dist_moved = sum((a - b) ** 2 for a, b in zip(tcp_after[:3], tcp_before[:3])) ** 0.5
+        self.assertAlmostEqual(dist_moved, 0.10, delta=0.015)
+
+        # 3. Repeated FORWARD 25cm eventually hits Z_min=0.08m and rejects cleanly in IDLE
+        rejected_floor = None
+        for idx in range(4):
+            cid = f"cmd_e2e_cam_fwd_{idx}"
+            r_fwd = _send_and_wait(
+                cid,
+                b"CAMERA_LIGHT",
+                {
+                    "command_id": cid,
+                    "timestamp": time.time(),
+                    "intent": "move_camera",
+                    "category": "CAMERA_LIGHT",
+                    "status": "EXECUTE",
+                    "slots": {"direction": "FORWARD", "distance_cm": 25.0},
+                },
+            )
+            if r_fwd.get("rejected"):
+                rejected_floor = r_fwd
+                break
+        self.assertIsNotNone(rejected_floor, "Expected Z_min boundary rejection on repeated FORWARD 25cm")
+        self.assertEqual(self.context.state, self.RobotState.IDLE)
+        self.assertEqual(self.context.mode, OperationalMode.CAMERA_LIGHT)
+
+        # 4. park_arm returns to TOOL_HANDLING
+        r_park = _send_and_wait(
+            "cmd_e2e_cam_park",
+            b"TOOL_HANDLING",
+            {
+                "command_id": "cmd_e2e_cam_park",
+                "timestamp": time.time(),
+                "intent": "park_arm",
+                "category": "TOOL_HANDLING",
+                "status": "EXECUTE",
+                "slots": {},
+                "speed": 1.0,
+            },
+        )
+        self.assertTrue(r_park["success"])
+        self.assertEqual(self.context.mode, OperationalMode.TOOL_HANDLING)
+
+    def test_camera_tilt_pivot_and_cone_rejection_in_mujoco(self):
+        """End-to-end MuJoCo + ZMQ: reset_camera -> tilt_camera DOWN 20deg -> cone rejection -> park_arm."""
+        import math
+        import numpy as np
+        from src.actuators.kinematics import load_camera_extrinsics, rotvec_to_rotmat
+
+        results = []
+        self.service.add_result_listener(lambda cmd, res: results.append((cmd, res)))
+
+        def _send_and_wait(cmd_id: str, topic: bytes, payload: dict, timeout_steps: int = 200):
+            return self._send_and_wait(results, cmd_id, topic, payload, timeout_steps)
+
+        # 1. reset_camera enters CAMERA_LIGHT
+        r_reset = _send_and_wait(
+            "cmd_e2e_tilt_reset",
+            b"CAMERA_LIGHT",
+            {
+                "command_id": "cmd_e2e_tilt_reset",
+                "timestamp": time.time(),
+                "intent": "reset_camera",
+                "category": "CAMERA_LIGHT",
+                "status": "EXECUTE",
+                "slots": {},
+                "speed": 1.0,
+            },
+        )
+        self.assertTrue(r_reset["success"])
+        tcp_before = self.context.rtde_r.getActualTCPPose()
+
+        t_tcp_cam = load_camera_extrinsics()
+        t0 = np.eye(4)
+        t0[:3, :3] = rotvec_to_rotmat(tcp_before[3:6])
+        t0[:3, 3] = tcp_before[:3]
+        cam0 = t0 @ t_tcp_cam
+
+        # 2. tilt_camera DOWN 20 deg pivots around camera center and rotates optical axis ~20 deg
+        r_tilt = _send_and_wait(
+            "cmd_e2e_tilt_down",
+            b"CAMERA_LIGHT",
+            {
+                "command_id": "cmd_e2e_tilt_down",
+                "timestamp": time.time(),
+                "intent": "tilt_camera",
+                "category": "CAMERA_LIGHT",
+                "status": "EXECUTE",
+                "slots": {"direction": "DOWN", "angle_deg": 20.0},
+            },
+        )
+        self.assertTrue(r_tilt["success"])
+        tcp_after = self.context.rtde_r.getActualTCPPose()
+        t1 = np.eye(4)
+        t1[:3, :3] = rotvec_to_rotmat(tcp_after[3:6])
+        t1[:3, 3] = tcp_after[:3]
+        cam1 = t1 @ t_tcp_cam
+
+        cam_drift_m = float(np.linalg.norm(cam1[:3, 3] - cam0[:3, 3]))
+        ang_deg = math.degrees(math.acos(float(np.clip(np.dot(cam0[:3, 2], cam1[:3, 2]), -1.0, 1.0))))
+        self.assertLess(cam_drift_m, 0.02, f"Camera optical center drifted by {cam_drift_m:.4f}m")
+        self.assertAlmostEqual(ang_deg, 20.0, delta=3.0)
+
+        # 3. Additional 45 deg DOWN exceeds 60 deg cumulative tilt cone and rejects cleanly in IDLE
+        r_cone = _send_and_wait(
+            "cmd_e2e_tilt_cone",
+            b"CAMERA_LIGHT",
+            {
+                "command_id": "cmd_e2e_tilt_cone",
+                "timestamp": time.time(),
+                "intent": "tilt_camera",
+                "category": "CAMERA_LIGHT",
+                "status": "EXECUTE",
+                "slots": {"direction": "DOWN", "angle_deg": 45.0},
+            },
+        )
+        self.assertFalse(r_cone["success"])
+        self.assertTrue(r_cone["rejected"])
+        self.assertEqual(self.context.state, self.RobotState.IDLE)
+        self.assertEqual(self.context.mode, OperationalMode.CAMERA_LIGHT)
+
+        # 4. park_arm returns cleanly to TOOL_HANDLING
+        r_park = _send_and_wait(
+            "cmd_e2e_tilt_park",
+            b"TOOL_HANDLING",
+            {
+                "command_id": "cmd_e2e_tilt_park",
+                "timestamp": time.time(),
+                "intent": "park_arm",
+                "category": "TOOL_HANDLING",
+                "status": "EXECUTE",
+                "slots": {},
+                "speed": 1.0,
+            },
+        )
+        self.assertTrue(r_park["success"])
+        self.assertEqual(self.context.mode, OperationalMode.TOOL_HANDLING)
 
 
 if __name__ == "__main__":

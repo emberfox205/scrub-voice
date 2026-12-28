@@ -4,11 +4,11 @@
 #   # 1. Run edge verification profiling (cold load, RAM delta, core affinity, schema):
 #   python test/test_edge.py
 #
-#   # 2. Pin to specific CPU core (e.g. core 2):
-#   python test/test_edge.py --pin-core 2
+#   # 2. Run with 4 threads (disables single-core pinning):
+#   python test/test_edge.py --threads 4
 #
-#   # 3. Specify explicit model directory:
-#   python test/test_edge.py --model-dir src/nlu/models/setfit_bge-micro-v2_8k
+#   # 3. Run single-threaded without pinning to Core 0:
+#   python test/test_edge.py --no-pin-core
 # ==============================================================================
 """Verification test script for scrub-voice edge pipeline with CPU, Cores & RAM profiling."""
 
@@ -192,9 +192,9 @@ def main():
     )
     parser.add_argument(
         "--pin-core",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=True,
-        help="Pin OS process to single CPU Core 0 using CPU affinity (default: True when threads=1)"
+        help="Pin OS process to single CPU Core 0 using CPU affinity (default: enabled when threads=1; pass --no-pin-core to disable)"
     )
     args = parser.parse_args()
 

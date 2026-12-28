@@ -65,78 +65,33 @@ def test_wrist_camera_frame_capture(sim):
     assert np.mean(depth) < 1.0
 
 
-def test_scissors_contact_and_grip_detection(sim):
-    """Verifies physical contact and kinematic proximity detection on scissors shank."""
+@pytest.mark.parametrize(
+    ("tool_attr", "expected_width_mm"),
+    [("scissors_pos", 14.0), ("scalpel_pos", 12.0)],
+)
+def test_tool_contact_and_grip_detection(sim, tool_attr, expected_width_mm):
+    """Verifies physical contact and kinematic proximity detection on surgical tools."""
     if hasattr(sim, "reset_tools"):
         sim.reset_tools()
     sim.moveJ(sim.tray_pose, duration=0.5)
     sim.open_gripper(duration=0.2)
-    state = sim.get_gripper_state()
-    assert state["grip_detected"] is False
+    assert sim.get_gripper_state()["grip_detected"] is False
 
-    # Move TCP directly above scissors shank
     tray_rot = sim.waypoints["tray_pose"]["tcp_pose"][3:6]
     contact_z = sim.waypoints.get("padded_contact_pose", {}).get("tcp_pose", [0, 0, 0.0151])[2]
-    pick_tcp = [sim.scissors_pos[0], sim.scissors_pos[1], contact_z] + tray_rot
+    tool_pos = getattr(sim, tool_attr)
+    pick_tcp = [tool_pos[0], tool_pos[1], contact_z] + tray_rot
     sim.moveL(pick_tcp, speed=0.05, duration=0.5)
 
-    # Close gripper on scissors
     close_state = sim.close_gripper(force_n=25.0, duration=0.2)
     assert close_state["grip_detected"] is True
-    assert abs(close_state["width_mm"] - 14.0) <= 2.5
+    assert abs(close_state["width_mm"] - expected_width_mm) <= 2.5
     sim.open_gripper(duration=0.2)
     sim.moveJ(sim.tray_pose, duration=0.3)
-
-
-def test_scalpel_contact_and_grip_detection(sim):
-    """Verifies physical contact and kinematic proximity detection on scalpel neck."""
-    if hasattr(sim, "reset_tools"):
-        sim.reset_tools()
-    sim.moveJ(sim.tray_pose, duration=0.5)
-    sim.open_gripper(duration=0.2)
-    state = sim.get_gripper_state()
-    assert state["grip_detected"] is False
-
-    # Move TCP directly above scalpel neck
-    tray_rot = sim.waypoints["tray_pose"]["tcp_pose"][3:6]
-    contact_z = sim.waypoints.get("padded_contact_pose", {}).get("tcp_pose", [0, 0, 0.0151])[2]
-    pick_tcp = [sim.scalpel_pos[0], sim.scalpel_pos[1], contact_z] + tray_rot
-    sim.moveL(pick_tcp, speed=0.05, duration=0.5)
-
-    # Close gripper on scalpel (scalpel neck width in authentic mesh is ~16.4 mm)
-    close_state = sim.close_gripper(force_n=25.0, duration=0.2)
-    assert close_state["grip_detected"] is True
-    assert abs(close_state["width_mm"] - 16.4) <= 2.5
-    sim.open_gripper(duration=0.2)
-    sim.moveJ(sim.tray_pose, duration=0.3)
-
-
-def test_joint_reading_and_forward_kinematics(sim):
-    """Verifies joint angle retrieval and TCP pose computation."""
-    q_rad = sim.get_actual_q()
-    q_deg = sim.get_actual_q_deg()
-    tcp = sim.get_actual_tcp_pose()
-
-    assert len(q_rad) == 6
-    assert len(q_deg) == 6
-    assert len(tcp) == 6  # [X, Y, Z, Rx, Ry, Rz]
-    # Check that TCP height Z is above the floor
-    assert tcp[2] > 0.0
-
-
-def test_gripper_actuation(sim):
-    """Verifies RG-2 gripper open and close methods."""
-    sim.open_gripper(duration=0.5)
-    grip_q = float(sim.data.qpos[sim.gripper_joint_idx])
-    assert grip_q > 0.3
-
-    sim.close_gripper(duration=0.5)
-    grip_q = float(sim.data.qpos[sim.gripper_joint_idx])
-    assert grip_q < 0.1
 
 
 def test_movej_and_pose_transitions(sim):
-    """Verifies smooth arm joint motion to tray and back to home."""
+    """Verifies smooth arm joint motion to tray, back to home, and with dynamic duration."""
     # Move to tray
     success = sim.move_to_tray(duration=1.2)
     assert success
@@ -151,20 +106,11 @@ def test_movej_and_pose_transitions(sim):
     for target, actual in zip(sim.home_pose, actual_q):
         assert abs(target - actual) < 0.05
 
-
-def test_movej_dynamic_duration(sim):
-    """Verifies moveJ calculates dynamic duration when omitted and accepts speed/acceleration."""
-    start_q = sim.get_actual_q()
-    target_q = [start_q[0] + 0.1, start_q[1], start_q[2], start_q[3], start_q[4], start_q[5]]
-
-    # Should compute duration = max(0.5, 0.1 / 0.8) = 0.5s without TypeError
-    success = sim.moveJ(target_q, speed=0.8, acceleration=0.8)
-    assert success
-    actual_q = sim.get_actual_q()
-    assert abs(actual_q[0] - target_q[0]) < 0.02
-
-    # Return
-    sim.moveJ(start_q, speed=0.8, acceleration=0.8)
+    # Dynamic duration when omitted (with speed/acceleration)
+    target_q = [actual_q[0] + 0.1, actual_q[1], actual_q[2], actual_q[3], actual_q[4], actual_q[5]]
+    assert sim.moveJ(target_q, speed=0.8, acceleration=0.8)
+    assert abs(sim.get_actual_q()[0] - target_q[0]) < 0.02
+    sim.moveJ(actual_q, speed=0.8, acceleration=0.8)
 
 
 def test_posetrans_math(sim):

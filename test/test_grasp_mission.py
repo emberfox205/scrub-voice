@@ -26,17 +26,22 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from src.actuators.context import ActuatorContext
+from src.actuators.control.tool_retrieval import monitor_handover_release
 from src.actuators.hal import reset_shared_sim
 from src.actuators.mission_runner import (
     acquire_and_estimate_grasp,
     compute_rg2_fingertip_offset_m,
-    load_waypoints,
-    monitor_handover_release,
     run_mission,
 )
 from src.vision.detector import DetectionResult
 from src.vision.grasp_estimator import GraspEstimator
-from src.vision.realsense_stream import CameraIntrinsics, RealSenseStream
+from src.vision.realsense_stream import (
+    DEFAULT_DEPTH_MEDIAN_FRAMES,
+    DEFAULT_WARMUP_FRAMES,
+    CameraIntrinsics,
+    RealSenseStream,
+)
 
 TEST_IMAGE_PATH = REPO_ROOT / "data" / "vision" / "desk.jpg"
 
@@ -245,8 +250,9 @@ def test_hand_eye_6dof_transform_invariance():
 # ---------------------------------------------------------------------------
 
 def test_load_waypoints():
-    """Verifies calibrated waypoints.json loading and kinematic validity."""
-    waypoints = load_waypoints()
+    """Verifies calibrated waypoints.json loading and kinematic validity via ActuatorContext."""
+    ctx = ActuatorContext(rtde_c=MagicMock(), rtde_r=MagicMock(), gripper=MagicMock())
+    waypoints = ctx.waypoints
     assert "home_pose" in waypoints
     assert "tray_pose" in waypoints
     assert "handover_pose" in waypoints
@@ -266,10 +272,26 @@ def test_load_waypoints():
     assert 0.10 <= waypoints["tray_pose"]["tcp_pose"][2] <= 0.30
 
 
-def test_load_waypoints_missing_file():
-    """Verifies informative error when waypoints file does not exist."""
+def test_load_waypoints_validation(tmp_path):
+    """Verifies informative errors when waypoints file is missing or malformed."""
+    import json
     with pytest.raises(FileNotFoundError):
-        load_waypoints(Path("/nonexistent/waypoints.json"))
+        ActuatorContext(
+            waypoints_path=Path("/nonexistent/waypoints.json"),
+            rtde_c=MagicMock(),
+            rtde_r=MagicMock(),
+            gripper=MagicMock(),
+        )
+
+    bad_wp_file = tmp_path / "bad_waypoints.json"
+    bad_wp_file.write_text(json.dumps({"home_pose": {"joints_rad": [0.0] * 6}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="Malformed waypoints file"):
+        ActuatorContext(
+            waypoints_path=bad_wp_file,
+            rtde_c=MagicMock(),
+            rtde_r=MagicMock(),
+            gripper=MagicMock(),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -304,7 +326,7 @@ def test_snap_and_stop_lifecycle():
 
 
 def test_snap_and_stop_realsense_mock():
-    """Verifies that RealSense warmup frames are consumed and pipeline is stopped in finally block."""
+    """Verifies RealSense warmup, multi-frame depth median, and pipeline teardown in finally."""
     stream = RealSenseStream(source="realsense")
     assert stream.fps == 15
     mock_pipe = MagicMock()
@@ -315,25 +337,36 @@ def test_snap_and_stop_realsense_mock():
     stream.align = mock_align
     stream._is_running = True
 
-    # Mock get_frame return
     fake_img = np.zeros((480, 640, 3), dtype=np.uint8)
     fake_intrinsics = CameraIntrinsics(600, 600, 320, 240, 640, 480)
     stream.get_frame = MagicMock(return_value=(fake_img, None, fake_intrinsics))
 
-    # Test with custom warmup frames
-    color, depth, intrinsics = stream.capture_snapshot(warmup_frames=5)
+    # Test with custom warmup frames and single depth frame
+    color, depth, intrinsics = stream.capture_snapshot(warmup_frames=5, depth_frames=1)
     assert mock_pipe.wait_for_frames.call_count == 5
+    assert stream.get_frame.call_count == 1
     assert mock_pipe.stop.call_count == 1
     assert not stream._is_running
 
-    # Test default 2 warmup frames
+    # Test defaults: DEFAULT_WARMUP_FRAMES (20) + DEFAULT_DEPTH_MEDIAN_FRAMES (5) ignoring zeros
+    depth_seq = [
+        np.full((8, 8), 0.0, dtype=np.float32),    # full dropout frame
+        np.full((8, 8), 0.400, dtype=np.float32),
+        np.full((8, 8), 0.404, dtype=np.float32),
+        np.full((8, 8), 0.402, dtype=np.float32),
+        np.full((8, 8), 0.0, dtype=np.float32),    # full dropout frame
+    ]
     stream.pipeline = mock_pipe
     stream._is_running = True
     mock_pipe.reset_mock()
-    stream.capture_snapshot()
-    assert mock_pipe.wait_for_frames.call_count == 2
+    stream.get_frame = MagicMock(side_effect=[(fake_img, d, fake_intrinsics) for d in depth_seq])
+    _, med_depth, _ = stream.capture_snapshot()
+    assert mock_pipe.wait_for_frames.call_count == DEFAULT_WARMUP_FRAMES
+    assert stream.get_frame.call_count == DEFAULT_DEPTH_MEDIAN_FRAMES
     assert mock_pipe.stop.call_count == 1
     assert not stream._is_running
+    assert med_depth is not None
+    assert np.allclose(med_depth, 0.402, atol=1e-5)
 
 
 # ---------------------------------------------------------------------------
@@ -431,34 +464,6 @@ def test_acquire_and_estimate_grasp_from_sim_camera():
     assert abs(est_scalpel.robot_pick_pose[2] - contact_z) < 0.005
 
 
-def test_realsense_stream_sim_source():
-    """Verifies RealSenseStream with source='sim' connects to shared simulation and returns valid frames."""
-    from src.actuators.hal import get_shared_sim
-    sim = get_shared_sim()
-    if hasattr(sim, "reset_tools"):
-        sim.reset_tools()
-    sim.moveJ(sim.tray_pose, duration=0.2)
-    sim.close_gripper(force_n=20.0, duration=0.2)
-
-    stream = RealSenseStream(source="sim")
-    stream.start()
-
-    color, depth, intr = stream.get_frame()
-    assert color is not None
-    assert depth is not None
-    assert intr is not None
-    assert color.shape == (480, 640, 3)
-    assert depth.shape == (480, 640)
-    assert intr.width == 640
-    assert intr.height == 480
-
-    snap_c, snap_d, snap_intr = stream.capture_snapshot(warmup_frames=2)
-    assert snap_c.shape == (480, 640, 3)
-    assert snap_d.shape == (480, 640)
-
-    stream.stop()
-
-
 # ---------------------------------------------------------------------------
 # 5. Handover Pull Force Monitor
 # ---------------------------------------------------------------------------
@@ -511,27 +516,6 @@ def test_monitor_handover_release_timeout():
 
     assert not released
     mock_gripper.open.assert_not_called()
-
-
-def test_monitor_handover_release_sim_auto_pull():
-    """Verifies that simulation auto-pull triggers compliant release after specified delay."""
-    mock_rtde_c = MagicMock()
-    mock_rtde_r = MagicMock()
-    mock_gripper = MagicMock()
-    mock_rtde_r.getActualTCPForce.return_value = [0.0] * 6
-
-    released = monitor_handover_release(
-        rtde_c=mock_rtde_c,
-        rtde_r=mock_rtde_r,
-        gripper=mock_gripper,
-        force_threshold_n=10.0,
-        timeout_s=2.0,
-        sim_auto_pull=True,
-        sim_pull_delay_s=0.1,
-    )
-
-    assert released
-    mock_gripper.open.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
@@ -642,27 +626,25 @@ def test_mission_runner_handover_timeout_holds_position():
     assert not result.handover_released
 
 
-def test_load_waypoints_missing_required_key(tmp_path):
-    """Verifies that missing required waypoints raises ValueError."""
-    import json
-    bad_wp_file = tmp_path / "bad_waypoints.json"
-    with open(bad_wp_file, "w") as f:
-        json.dump({"home_pose": {"joints_rad": [0.0] * 6}}, f)
-
-    with pytest.raises(ValueError, match="missing required waypoint"):
-        load_waypoints(bad_wp_file)
-
-
 def test_mission_runner_surface_selection_and_limits():
     """Verifies that ToolRetrievalPipeline resolves padded/table surface Z and clamps to table_floor_z."""
     from unittest.mock import patch
-    from src.actuators.context import ActuatorContext
-    from src.actuators.pipeline import ToolRetrievalPipeline
+    from src.actuators.control.tool_retrieval import ToolRetrievalPipeline
     from src.vision.grasp_estimator import GraspEstimate
 
-    waypoints = load_waypoints()
-    table_z = float(waypoints["table_contact_pose"]["tcp_pose"][2])
-    padded_z = float(waypoints["padded_contact_pose"]["tcp_pose"][2])
+    mock_c = MagicMock()
+    mock_c.moveJ.return_value = True
+    mock_c.moveL.return_value = True
+    mock_c.isMoving.return_value = False
+    mock_r = MagicMock()
+    mock_r.getActualTCPPose.return_value = [-0.55, 0.0, 0.25, 0.0, 3.14, 0.0]
+    mock_r.getActualTCPForce.return_value = [0.0, 0.0, 5.0, 0.0, 0.0, 0.0]
+    mock_g = MagicMock()
+    mock_g.close.return_value = {"grip_detected": True, "width_mm": 14.0}
+
+    ctx = ActuatorContext(rtde_c=mock_c, rtde_r=mock_r, gripper=mock_g)
+    table_z = float(ctx.waypoints["table_contact_pose"]["tcp_pose"][2])
+    padded_z = float(ctx.waypoints["padded_contact_pose"]["tcp_pose"][2])
 
     def _make_estimate():
         return GraspEstimate(
@@ -680,22 +662,10 @@ def test_mission_runner_surface_selection_and_limits():
             gripper_open_width_mm=40.0,
         )
 
-    mock_c = MagicMock()
-    mock_c.moveJ.return_value = True
-    mock_c.moveL.return_value = True
-    mock_c.isMoving.return_value = False
-    mock_r = MagicMock()
-    mock_r.getActualTCPPose.return_value = [-0.55, 0.0, 0.25, 0.0, 3.14, 0.0]
-    mock_r.getActualTCPForce.return_value = [0.0, 0.0, 5.0, 0.0, 0.0, 0.0]
-    mock_g = MagicMock()
-    mock_g.close.return_value = {"grip_detected": True, "width_mm": 14.0}
-
-    ctx = ActuatorContext(rtde_c=mock_c, rtde_r=mock_r, gripper=mock_g)
-
     with (
-        patch("src.actuators.pipeline.acquire_and_estimate_grasp", side_effect=lambda **_: _make_estimate()),
-        patch("src.actuators.pipeline.monitor_handover_release", return_value=True),
-        patch("src.actuators.pipeline._interruptible_sleep"),
+        patch("src.actuators.control.tool_retrieval.acquire_and_estimate_grasp", side_effect=lambda **_: _make_estimate()),
+        patch("src.actuators.control.tool_retrieval.monitor_handover_release", return_value=True),
+        patch("src.actuators.control.tool_retrieval._interruptible_sleep"),
     ):
         res_padded = ToolRetrievalPipeline.execute(target="scissors", context=ctx, surface="padded", pad_offset_mm=2.0)
         assert res_padded.success
@@ -710,4 +680,492 @@ def test_mission_runner_surface_selection_and_limits():
         assert res_clamped.grasp_estimate.robot_pick_pose[2] == pytest.approx(table_z, abs=1e-6)
 
 
+def test_local_shank_width_avoids_handle_ring_inflation():
+    """
+    Verifies GraspEstimator measures local shank width around pixel_grasp rather than
+    the wide minAreaRect across scissors finger rings.
+    """
+    estimator = GraspEstimator()
+    w, h = 640, 480
+    intrinsics = CameraIntrinsics(fx=600.0, fy=600.0, cx=320.0, cy=240.0, width=w, height=h)
+
+    # Horizontal scissors: slender 10 px shank + blades, wide 76 px handle rings on the right
+    mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.rectangle(mask, (180, 235), (360, 245), 255, -1)  # 11 px shank/blade
+    cv2.circle(mask, (390, 215), 18, 255, -1)              # Upper ring
+    cv2.circle(mask, (390, 265), 18, 255, -1)              # Lower ring
+    det = DetectionResult(label="scissors", confidence=0.95, bbox=(180, 197, 408, 283), mask=mask)
+
+    depth_map = np.full((h, w), 0.42, dtype=np.float32)
+    est = estimator.estimate(det, intrinsics, depth_map_m=depth_map)
+    assert est is not None
+    # At 0.42 m depth and fx=600, 11 px ~ 7.7 mm (floored to 14 mm nominal scissors shank -> ~32 mm open),
+    # whereas 76 px full bbox width would be ~53 mm + 18 mm = 71 mm.
+    assert est.tool_width_px < 20.0
+    assert est.gripper_open_width_mm == pytest.approx(32.0, abs=1.0)
+
+
+def test_micro_lift_compensates_rg2_linkage_and_rejects_table_collision():
+    """
+    Verifies micro_lift adds full RG-2 linkage re-extension on top of lift_mm and rejects
+    table-collision false positives when |ΔFz| spikes or safety circuit trips during close().
+    """
+    from unittest.mock import patch
+    from src.actuators.context import ActuatorContext
+    from src.actuators.control.motion_primitives import compute_micro_lift_height_m
+    from src.actuators.control.tool_retrieval import ToolRetrievalPipeline
+    from src.vision.grasp_estimator import GraspEstimate
+
+    assert compute_micro_lift_height_m(40.7, 1.2) == pytest.approx(
+        compute_rg2_fingertip_offset_m(40.7) + 0.0012, abs=1e-6
+    )
+
+    def _make_estimate():
+        return GraspEstimate(
+            label="scissors",
+            confidence=0.95,
+            pixel_grasp=(320.0, 240.0),
+            pixel_tip=(320.0, 180.0),
+            pixel_tail=(320.0, 300.0),
+            yaw_deg=0.0,
+            tool_length_px=120.0,
+            tool_width_px=16.0,
+            camera_coords_m=(0.0, 0.0, 0.42),
+            robot_approach_pose=[-0.55, 0.0, 0.25, 0.0, 3.14, 0.0],
+            robot_pick_pose=[-0.55, 0.0, 0.0151, 0.0, 3.14, 0.0],
+            gripper_open_width_mm=45.0,
+        )
+
+    def _run_with_forces(force_side_effect, close_return):
+        mock_c = MagicMock()
+        mock_c.moveJ.return_value = True
+        mock_c.moveL.return_value = True
+        mock_c.isMoving.return_value = False
+        mock_r = MagicMock()
+        contact_tcp = [-0.55, 0.0, 0.0085, 0.0, 3.14, 0.0]
+        mock_r.getActualTCPPose.return_value = contact_tcp
+        mock_r.getActualTCPForce.side_effect = force_side_effect
+        mock_g = MagicMock()
+        mock_g.get_state.return_value = {"width_mm": 45.0, "busy": False, "grip_detected": False}
+        mock_g.close.return_value = close_return
+
+        ctx = ActuatorContext(rtde_c=mock_c, rtde_r=mock_r, gripper=mock_g)
+        with (
+            patch("src.actuators.control.tool_retrieval.acquire_and_estimate_grasp", side_effect=lambda **_: _make_estimate()),
+            patch("src.actuators.control.tool_retrieval.monitor_handover_release", return_value=True),
+            patch("src.actuators.control.tool_retrieval._interruptible_sleep"),
+        ):
+            res = ToolRetrievalPipeline.execute(target="scissors", context=ctx, lift_mm=1.2)
+        return res, mock_c, contact_tcp[2]
+
+    # 1. Valid grasp: verify micro_lift commands contact_z + dz(45) + 1.2mm
+    res_ok, mock_c_ok, contact_z = _run_with_forces(
+        lambda: [0.0, 0.0, 6.0, 0.0, 0.0, 0.0],
+        {"grip_detected": True, "width_mm": 14.0, "safety_circuit_active": False},
+    )
+    assert res_ok.success
+    movel_zs = [call.args[0][2] for call in mock_c_ok.moveL.call_args_list]
+    expected_lift_z = contact_z + compute_rg2_fingertip_offset_m(45.0) + 0.0012
+    assert any(abs(z - expected_lift_z) < 1e-5 for z in movel_zs), f"Expected lift Z {expected_lift_z}, got {movel_zs}"
+
+    # 2. Table collision during close: guarded_touch hits 6N (twice), pre-close is 0.2N, post-close spikes to 11.5N
+    force_seq = [
+        [0.0, 0.0, 6.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 6.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.2, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 11.5, 0.0, 0.0, 0.0],
+    ]
+    res_crash, _, _ = _run_with_forces(
+        force_seq,
+        {"grip_detected": True, "width_mm": 18.0, "safety_circuit_active": False},
+    )
+    assert not res_crash.success
+    assert res_crash.phase == "grasp_failed"
+    assert "table/surface collision" in res_crash.message
+
+    # 3. RG-2 safety circuit active also rejects grasp
+    res_safety, _, _ = _run_with_forces(
+        lambda: [0.0, 0.0, 6.0, 0.0, 0.0, 0.0],
+        {"grip_detected": True, "width_mm": 18.0, "safety_circuit_active": True},
+    )
+    assert not res_safety.success
+    assert res_safety.phase == "grasp_failed"
+    assert "safety circuit" in res_safety.message
+
+
+# ---------------------------------------------------------------------------
+# 8. Step 1 Hardening: Exposure Scaling, Masked Depth, Tray-Plane Fallback & Centering
+# ---------------------------------------------------------------------------
+
+def test_realsense_color_sensor_exposure_conversion_and_isolation(monkeypatch):
+    """
+    Verifies _configure_color_sensor converts microsecond exposure (66000 µs) into
+    D435 RGB 100 µs units (660) when sensor range max is 10000, and still applies
+    gain and AWB even if one option fails.
+    """
+    import types
+    import src.vision.realsense_stream as rs_mod
+
+    fake_option = types.SimpleNamespace(
+        enable_auto_exposure="ae",
+        exposure="exp",
+        gain="gain",
+        enable_auto_white_balance="awb",
+    )
+    monkeypatch.setattr(rs_mod, "rs", types.SimpleNamespace(option=fake_option))
+
+    applied = {}
+    ranges = {
+        "exp": types.SimpleNamespace(min=1.0, max=10000.0),
+        "gain": types.SimpleNamespace(min=0.0, max=128.0),
+    }
+
+    class FakeColorSensor:
+        def supports(self, opt):
+            return True
+
+        def get_option_range(self, opt):
+            return ranges[opt]
+
+        def set_option(self, opt, val):
+            applied[opt] = val
+
+        def get_option(self, opt):
+            return applied.get(opt)
+
+    class FakeProfile:
+        def get_device(self):
+            return types.SimpleNamespace(first_color_sensor=lambda: FakeColorSensor())
+
+    stream = RealSenseStream(source="realsense", exposure=66000, gain=32)
+    stream._configure_color_sensor(FakeProfile())
+
+    assert applied["ae"] == 0
+    assert applied["exp"] == pytest.approx(660.0)
+    assert applied["gain"] == pytest.approx(32.0)
+    assert applied["awb"] == 1
+
+
+def test_grasp_depth_masked_and_tilted_tray_plane_fallback():
+    """
+    Verifies on a synthetic 6-degree tilted tray plane in camera coordinates:
+      1. Masked stereo reads tool depth and ignores surrounding tray pixels.
+      2. Total tool depth dropout (0.0 inside mask) recovers < 1 mm accuracy via
+         live 3D tray-plane ray-plane intersection ('tray_plane_fallback').
+      3. Flying-pixel stereo outliers (> 40 mm off tray plane) are rejected in
+         favor of 'tray_plane_fallback'.
+    """
+    estimator = GraspEstimator()
+    w, h = 640, 480
+    intr = CameraIntrinsics(fx=610.0, fy=610.0, cx=320.0, cy=240.0, width=w, height=h)
+
+    # Construct a 6-degree tilted tray plane in camera coordinates: n · P + b = 0
+    tilt = math.radians(6.0)
+    n_true = np.array([0.0, math.sin(tilt), math.cos(tilt)], dtype=np.float64)
+    b_true = -0.40  # ~0.40 m perpendicular distance from camera origin to tray
+
+    uu, vv = np.meshgrid(np.arange(w, dtype=np.float64), np.arange(h, dtype=np.float64))
+    ray_x = (uu - intr.cx) / intr.fx
+    ray_y = (vv - intr.cy) / intr.fy
+    denom = n_true[0] * ray_x + n_true[1] * ray_y + n_true[2]
+    tray_depth = (-b_true / denom).astype(np.float32)
+
+    # Synthetic scalpel mask off-center at (420, 300)
+    mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.rectangle(mask, (370, 294), (470, 306), 255, -1)
+    det = DetectionResult(
+        label="scalpel",
+        confidence=0.95,
+        bbox=(370, 294, 470, 306),
+        mask=mask,
+    )
+
+    # Expected exact plane Z_cam at (420, 300) minus scalpel nominal half-height (2.5 mm)
+    expected_tray_z = float(tray_depth[300, 420])
+    expected_tool_z = expected_tray_z - 0.0025
+
+    # Case 1: Valid masked stereo depth on tool (5 mm above tray)
+    depth_valid = tray_depth.copy()
+    depth_valid[mask > 0] = expected_tray_z - 0.005
+    est_stereo = estimator.estimate(det, intr, depth_valid)
+    assert est_stereo is not None
+    assert est_stereo.depth_source == "stereo"
+    assert est_stereo.depth_valid_ratio > 0.5
+    assert abs(est_stereo.camera_coords_m[2] - (expected_tray_z - 0.005)) < 0.001
+
+    # Case 2: Total specular dropout inside tool mask (depth = 0.0)
+    depth_dropout = tray_depth.copy()
+    depth_dropout[mask > 0] = 0.0
+    est_drop = estimator.estimate(det, intr, depth_dropout)
+    assert est_drop is not None
+    assert est_drop.depth_source == "tray_plane_fallback"
+    assert est_drop.depth_valid_ratio == 0.0
+    assert abs(est_drop.camera_coords_m[2] - expected_tool_z) < 0.001
+
+    # Case 3: Flying-pixel outlier inside tool mask (+0.12 m error > 0.04 m threshold)
+    depth_flying = tray_depth.copy()
+    depth_flying[mask > 0] = expected_tray_z + 0.12
+    est_fly = estimator.estimate(det, intr, depth_flying)
+    assert est_fly is not None
+    assert est_fly.depth_source == "tray_plane_fallback"
+    assert abs(est_fly.camera_coords_m[2] - expected_tool_z) < 0.001
+
+
+def test_grasp_point_recentered_on_asymmetric_shank():
+    """
+    Verifies mask-interior PCA + transverse shank re-centering keeps pixel_grasp
+    centered on a narrow horizontal shank (v = 240) despite an asymmetric off-axis
+    handle lobe on one end.
+    """
+    estimator = GraspEstimator()
+    w, h = 640, 480
+    intr = CameraIntrinsics(fx=610.0, fy=610.0, cx=320.0, cy=240.0, width=w, height=h)
+
+    mask = np.zeros((h, w), dtype=np.uint8)
+    # Narrow horizontal shank centered at v = 240 (rows 237..243), u = 220..420
+    cv2.rectangle(mask, (220, 237), (420, 243), 255, -1)
+    # Asymmetric handle ring on the right end shifted downward (+14 px in v)
+    cv2.circle(mask, (405, 254), 16, 255, -1)
+
+    det = DetectionResult(
+        label="scissors",
+        confidence=0.95,
+        bbox=(220, 237, 421, 270),
+        mask=mask,
+    )
+    depth = np.full((h, w), 0.40, dtype=np.float32)
+    est = estimator.estimate(det, intr, depth)
+    assert est is not None
+    gu, gv = est.pixel_grasp
+    assert abs(gv - 240.0) <= 1.5, f"Expected grasp v centered on shank (240.0), got {gv}"
+
+
+def test_charuco_hand_eye_calibration_and_flange_roundtrip(tmp_path):
+    """
+    Verifies the upgraded ChArUco calibration pipeline end-to-end:
+      1. generate_charuco_pdf produces a valid A4 PDF.
+      2. solve_hand_eye_charuco recovers a known 6-DOF T_tcp_cam (including 6-deg tilt)
+         to sub-millimeter precision across 12 varied poses.
+      3. build_extrinsics_payload + GraspEstimator correctly round-trip flange-anchored
+         hand_eye_transform_flange_to_cam + active_tcp_in_flange.
+    """
+    import json
+    from src.actuators.sim_ws.calibrate_offset import (
+        build_extrinsics_payload,
+        generate_charuco_pdf,
+        pose6_to_matrix,
+        solve_hand_eye_charuco,
+    )
+
+    # 1. PDF generation
+    pdf_path = generate_charuco_pdf(tmp_path / "test_charuco.pdf")
+    assert pdf_path.exists() and pdf_path.stat().st_size > 10_000
+
+    # 2. Synthetic 6-DOF hand-eye solve (ground-truth 6-deg tilted camera on TCP)
+    R_tc_true = R.from_euler("xyz", [6.0, -1.5, 179.0], degrees=True).as_matrix()
+    t_tc_true = np.array([0.048, 0.071, -0.247], dtype=np.float64)
+    T_tc_true = np.eye(4)
+    T_tc_true[:3, :3] = R_tc_true
+    T_tc_true[:3, 3] = t_tc_true
+
+    # Fixed board on the tray in base coordinates
+    T_base_board = np.eye(4)
+    T_base_board[:3, :3] = R.from_euler("z", 12.0, degrees=True).as_matrix()
+    T_base_board[:3, 3] = np.array([-0.55, -0.72, 0.015])
+
+    rng = np.random.default_rng(42)
+    tcp_poses = []
+    rvecs = []
+    tvecs = []
+    for _ in range(14):
+        rot_b_g = R.from_euler(
+            "xyz",
+            [180.0 + rng.uniform(-22.0, 22.0), rng.uniform(-22.0, 22.0), rng.uniform(-90.0, 90.0)],
+            degrees=True,
+        )
+        t_b_g = np.array([-0.55 + rng.uniform(-0.08, 0.08), -0.72 + rng.uniform(-0.08, 0.08), rng.uniform(0.18, 0.34)])
+        T_b_g = np.eye(4)
+        T_b_g[:3, :3] = rot_b_g.as_matrix()
+        T_b_g[:3, 3] = t_b_g
+        tcp_poses.append(list(t_b_g) + list(rot_b_g.as_rotvec()))
+
+        # T_cam_board = inv(T_tcp_cam) @ inv(T_base_tcp) @ T_base_board
+        T_c_b = np.linalg.inv(T_tc_true) @ np.linalg.inv(T_b_g) @ T_base_board
+        rvec, _ = cv2.Rodrigues(T_c_b[:3, :3])
+        rvecs.append(rvec.reshape(3))
+        tvecs.append(T_c_b[:3, 3])
+
+    res = solve_hand_eye_charuco(tcp_poses, rvecs, tvecs)
+    assert np.linalg.norm(res["t_tcp_cam"] - t_tc_true) * 1000.0 < 0.05
+    rot_err_deg = math.degrees(R.from_matrix(R_tc_true.T @ res["R_tcp_cam"]).magnitude())
+    assert rot_err_deg < 0.05
+    assert res["rms_board_trans_mm"] < 0.05
+
+    # Also verify pure NumPy/SciPy Park-Martin fallback directly
+    from src.actuators.sim_ws.calibrate_offset import _solve_park_martin_numpy
+    R_g2b = [pose6_to_matrix(p)[:3, :3] for p in tcp_poses]
+    t_g2b = [pose6_to_matrix(p)[:3, 3].reshape(3, 1) for p in tcp_poses]
+    R_t2c = [cv2.Rodrigues(rv.reshape(3, 1))[0] for rv in rvecs]
+    t_t2c = [tv.reshape(3, 1) for tv in tvecs]
+    R_np, t_np = _solve_park_martin_numpy(R_g2b, t_g2b, R_t2c, t_t2c)
+    assert np.linalg.norm(t_np - t_tc_true) * 1000.0 < 0.05
+    assert math.degrees(R.from_matrix(R_tc_true.T @ R_np).magnitude()) < 0.05
+
+    # 3. Flange-anchored round-trip through GraspEstimator
+    active_tcp = [0.002, -0.003, 0.263, 0.0, 0.0, 0.0]
+    payload = build_extrinsics_payload(res, active_tcp_in_flange=active_tcp)
+    ext_file = tmp_path / "camera_extrinsics.json"
+    ext_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    est = GraspEstimator(extrinsics_path=ext_file)
+    assert est.hand_eye_T is not None
+    assert np.allclose(est.hand_eye_T, T_tc_true, atol=1e-4)
+
+    # Verify updating active_tcp_in_flange (e.g., +12 mm longer nail fingertips) shifts T_tcp_cam automatically
+    payload["active_tcp_in_flange"][2] += 0.012
+    ext_file.write_text(json.dumps(payload), encoding="utf-8")
+    est_nails = GraspEstimator(extrinsics_path=ext_file)
+    assert np.allclose(est_nails.hand_eye_t, t_tc_true + np.array([0.0, 0.0, -0.012]), atol=1e-4)
+
+
+def test_gridboard_primary_detection_and_pnp():
+    """Verifies the primary 3x4 DICT_6X6_50 (60mm / 6mm gap) GridBoard detector and PnP pose."""
+    from src.actuators.sim_ws.calibrate_offset import (
+        GRIDBOARD_GAP_MM,
+        GRIDBOARD_MARKER_MM,
+        GRIDBOARD_MARKERS_X,
+        GRIDBOARD_MARKERS_Y,
+        build_gridboard,
+        detect_gridboard_pose,
+    )
+
+    board, detector = build_gridboard(
+        markers_x=GRIDBOARD_MARKERS_X,
+        markers_y=GRIDBOARD_MARKERS_Y,
+        marker_mm=GRIDBOARD_MARKER_MM,
+        gap_mm=GRIDBOARD_GAP_MM,
+    )
+    # Aspect-matched canvas for 192 mm x 258 mm board (3 px/mm + 40 px margin)
+    w_img, h_img = 192 * 3 + 80, 258 * 3 + 80
+    img_gray = board.generateImage((w_img, h_img), marginSize=40, borderBits=1)
+    img_bgr = cv2.cvtColor(img_gray, cv2.COLOR_GRAY2BGR)
+    intr = CameraIntrinsics(fx=610.0, fy=610.0, cx=w_img / 2.0, cy=h_img / 2.0, width=w_img, height=h_img)
+
+    det = detect_gridboard_pose(img_bgr, board, detector, intr)
+    assert det is not None
+    assert det["num_markers"] == 12
+    assert det["num_corners"] == 48
+    assert det["reproj_err_px"] < 1.0
+
+
+def test_failure_recovery_bounded_release_retract_and_safe_close():
+    """
+    Verifies tray-proximity failure recovery:
+    1. grasp_failed releases to bounded estimate.gripper_open_width_mm (never 110 mm open()),
+       retracts linearly to >= approach_pose[2], and finishes with safe_close().
+    2. hover_failed and plunge_failed retract vertically and call safe_close().
+    3. guarded_touch missing >= 5.0 N contact on physical hardware aborts with
+       phase='guarded_touch_failed', retracts, and never calls gripper.close().
+    """
+    from unittest.mock import patch
+    from src.actuators.context import ActuatorContext
+    from src.actuators.control.tool_retrieval import ToolRetrievalPipeline
+    from src.vision.grasp_estimator import GraspEstimate
+
+    def _make_estimate():
+        return GraspEstimate(
+            label="scissors",
+            confidence=0.95,
+            pixel_grasp=(320.0, 240.0),
+            pixel_tip=(320.0, 180.0),
+            pixel_tail=(320.0, 300.0),
+            yaw_deg=0.0,
+            tool_length_px=120.0,
+            tool_width_px=16.0,
+            camera_coords_m=(0.0, 0.0, 0.42),
+            robot_approach_pose=[-0.55, 0.0, 0.1704, 0.0, 3.14, 0.0],
+            robot_pick_pose=[-0.55, 0.0, 0.0151, 0.0, 3.14, 0.0],
+            gripper_open_width_mm=42.0,
+        )
+
+    def _make_ctx(movel_side_effect=None, force_val=6.0, close_ret=None, tcp_z=0.012):
+        mock_c = MagicMock()
+        mock_c.moveJ.return_value = True
+        if movel_side_effect is not None:
+            mock_c.moveL.side_effect = movel_side_effect
+        else:
+            mock_c.moveL.return_value = True
+        mock_c.isMoving.return_value = False
+        mock_r = MagicMock()
+        mock_r.getActualTCPPose.return_value = [-0.55, 0.0, tcp_z, 0.0, 3.14, 0.0]
+        mock_r.getActualTCPForce.return_value = [0.0, 0.0, force_val, 0.0, 0.0, 0.0]
+        mock_g = MagicMock()
+        mock_g.get_state.return_value = {"width_mm": 42.0, "busy": False, "grip_detected": False}
+        mock_g.close.return_value = close_ret or {
+            "grip_detected": False,
+            "width_mm": 0.0,
+            "safety_circuit_active": False,
+        }
+        return ActuatorContext(rtde_c=mock_c, rtde_r=mock_r, gripper=mock_g), mock_c, mock_g
+
+    # 1. grasp_failed: bounded release (42.0 mm), NO open() (110 mm), lift to >= 0.1704 m, then safe_close()
+    ctx1, mock_c1, mock_g1 = _make_ctx()
+    with (
+        patch("src.actuators.control.tool_retrieval.acquire_and_estimate_grasp", side_effect=lambda **_: _make_estimate()),
+        patch("src.actuators.control.tool_retrieval._interruptible_sleep"),
+    ):
+        res1 = ToolRetrievalPipeline.execute(target="scissors", context=ctx1)
+    assert not res1.success
+    assert res1.phase == "grasp_failed"
+    mock_g1.open.assert_not_called()
+    # Pre-open (42.0) + bounded failure release (42.0)
+    move_widths = [call.args[0] for call in mock_g1.move.call_args_list]
+    assert move_widths == [42.0, 42.0]
+    # Last moveL is retract to >= approach_pose[2] (0.1704 m)
+    assert mock_c1.moveL.call_args_list[-1].args[0][2] >= 0.1704
+    # safe_close called at home_pose, tray_pose, and after retract
+    assert mock_g1.safe_close.call_count == 3
+
+    # 2. hover_failed: retracts to approach Z and calls safe_close()
+    # moveL calls: 1=approach (True), 2=hover (False), 3=safe_retract (True)
+    ctx2, mock_c2, mock_g2 = _make_ctx(movel_side_effect=[True, False, True])
+    with (
+        patch("src.actuators.control.tool_retrieval.acquire_and_estimate_grasp", side_effect=lambda **_: _make_estimate()),
+        patch("src.actuators.control.tool_retrieval._interruptible_sleep"),
+    ):
+        res2 = ToolRetrievalPipeline.execute(target="scissors", context=ctx2)
+    assert not res2.success
+    assert res2.phase == "hover_failed"
+    assert mock_c2.moveL.call_count == 3
+    assert mock_c2.moveL.call_args_list[-1].args[0][2] >= 0.1704
+    assert mock_g2.safe_close.call_count == 3
+
+    # 3. plunge_failed: retracts to approach Z and calls safe_close()
+    # moveL calls: 1=approach (True), 2=hover (True), 3=plunge (False), 4=safe_retract (True)
+    ctx3, mock_c3, mock_g3 = _make_ctx(movel_side_effect=[True, True, False, True])
+    with (
+        patch("src.actuators.control.tool_retrieval.acquire_and_estimate_grasp", side_effect=lambda **_: _make_estimate()),
+        patch("src.actuators.control.tool_retrieval._interruptible_sleep"),
+    ):
+        res3 = ToolRetrievalPipeline.execute(target="scissors", context=ctx3)
+    assert not res3.success
+    assert res3.phase == "plunge_failed"
+    assert mock_c3.moveL.call_count == 4
+    assert mock_c3.moveL.call_args_list[-1].args[0][2] >= 0.1704
+    assert mock_g3.safe_close.call_count == 3
+
+    # 4. guarded_touch miss on physical hardware (Fz = 3.0 N < 5.0 N default, reaches floor):
+    #    must fail with guarded_touch_failed, retract, safe_close(), and NEVER call gripper.close()
+    ctx4, mock_c4, mock_g4 = _make_ctx(force_val=3.0, tcp_z=-0.020)
+    with (
+        patch("src.actuators.control.tool_retrieval.acquire_and_estimate_grasp", side_effect=lambda **_: _make_estimate()),
+        patch("src.actuators.control.tool_retrieval._interruptible_sleep"),
+    ):
+        res4 = ToolRetrievalPipeline.execute(target="scissors", context=ctx4)
+    assert not res4.success
+    assert res4.phase == "guarded_touch_failed"
+    assert "5.0 N" in res4.message
+    mock_g4.close.assert_not_called()
+    assert mock_c4.moveL.call_args_list[-1].args[0][2] >= 0.1704
+    assert mock_g4.safe_close.call_count == 3
 

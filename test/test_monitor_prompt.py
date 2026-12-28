@@ -19,10 +19,11 @@
 
 Allows testers and presenters to dispatch standardized, schema-compliant JSON
 command envelopes to the running Orchestrator and Monitor Service via ZeroMQ.
-Covers all 9 visual monitor commands:
+Covers supported monitor & actuator commands:
   - DICOM Viewport : open_scan, close_scan, zoom_display, navigate_slice
   - EMR Logging    : log_event
   - Tool Handling  : pick_tool, park_arm
+  - Camera & Light : reset_camera
   - Safety Interlock: halt_emergency, clear_emergency
 
 Can be run:
@@ -226,13 +227,52 @@ def parse_prompt(text: str) -> Optional[Dict[str, Any]]:
                 transcript=text,
                 slots={"tool_identifier": canonical},
             )
-    if any(k in clean for k in ["park arm", "park robot", "home position", "standby arm", "retract arm"]):
+    if any(k in clean for k in ["park arm", "park robot", "home position", "standby arm", "standby robot", "retract arm", "dock arm"]):
         return make_envelope(
             intent="park_arm",
             category="TOOL_HANDLING",
             transcript=text,
             slots={},
         )
+
+    # 6b. Camera & Light (CAMERA_LIGHT category)
+    if any(k in clean for k in ["reset camera", "center view", "camera home", "reset wand"]):
+        return make_envelope(
+            intent="reset_camera",
+            category="CAMERA_LIGHT",
+            transcript=text,
+            slots={},
+        )
+    if any(k in clean for k in ["tilt", "pitch", "yaw"]) and any(
+        d in clean for d in ["up", "down", "left", "right"]
+    ):
+        for d in ["up", "down", "left", "right"]:
+            if re.search(rf"\b{d}\b", clean):
+                slots: Dict[str, Any] = {"direction": d.upper()}
+                m_deg = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(?:deg|degree|degrees|°)?", clean)
+                if m_deg:
+                    slots["angle_deg"] = round(max(1.0, min(45.0, float(m_deg.group(1)))), 2)
+                return make_envelope(
+                    intent="tilt_camera",
+                    category="CAMERA_LIGHT",
+                    transcript=text,
+                    slots=slots,
+                )
+    if any(k in clean for k in ["camera", "wand"]) and any(
+        d in clean for d in ["left", "right", "up", "down", "forward", "backward"]
+    ):
+        for d in ["left", "right", "up", "down", "forward", "backward"]:
+            if re.search(rf"\b{d}\b", clean):
+                slots: Dict[str, Any] = {"direction": d.upper()}
+                m_cm = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(?:cm|centimeter|centimeters)?", clean)
+                if m_cm:
+                    slots["distance_cm"] = round(max(1.0, min(25.0, float(m_cm.group(1)))), 2)
+                return make_envelope(
+                    intent="move_camera",
+                    category="CAMERA_LIGHT",
+                    transcript=text,
+                    slots=slots,
+                )
 
     # 7. Log Event (MONITOR_DISPLAY category)
     if clean.startswith("log") or clean.startswith("record") or "milestone" in clean:
@@ -325,6 +365,12 @@ MENU_OPTIONS = [
     # --- Safety & Emergency Interlock (EMERGENCY - High Priority) ---
     ("20", "HALT EMERGENCY (Lock Brakes)", "emergency stop immediately"),
     ("21", "CLEAR EMERGENCY (+Z Evacuation)", "clear emergency"),
+    # --- Camera & Light (CAMERA_LIGHT) ---
+    ("22", "Reset Camera (Overhead Home)", "reset camera"),
+    ("23", "Move Camera Left 10 cm", "camera left 10 cm"),
+    ("24", "Move Camera Forward 10 cm", "camera forward 10 cm"),
+    ("25", "Tilt Camera Down 15 deg", "tilt down 15 degrees"),
+    ("26", "Tilt Camera Right 15 deg", "tilt right 15 degrees"),
 ]
 
 
@@ -379,7 +425,6 @@ def interactive_loop(sender: MonitorPromptSender, initial_mode: str = "TOOL_HAND
     print("  Quick Menu Options:")
     for key, desc, phrase in MENU_OPTIONS:
         print(f"    [{key:>2}] {desc:<35} -> \"{phrase}\"")
-    print("    [ M] Switch Operational Mode (TOOL_HANDLING / CAMERA_LIGHT)")
     print("    [ p] Run 'routine' surgical workflow preset")
     print("    [ q] Quit")
     print("-" * 70)
@@ -400,11 +445,6 @@ def interactive_loop(sender: MonitorPromptSender, initial_mode: str = "TOOL_HAND
         if user_input.lower() in ("p", "preset"):
             run_preset(sender, "routine")
             continue
-        if user_input.lower() in ("m", "mode"):
-            target_mode = "CAMERA_LIGHT" if current_mode == "TOOL_HANDLING" else "TOOL_HANDLING"
-            current_mode = target_mode
-            print(f"[*] Operational mode switched to: {current_mode}")
-            continue
 
         # Check menu numbers
         matched_phrase = user_input
@@ -418,6 +458,10 @@ def interactive_loop(sender: MonitorPromptSender, initial_mode: str = "TOOL_HAND
             payload = parse_prompt(matched_phrase)
             if payload:
                 sender.send(payload)
+                if payload.get("intent") == "reset_camera":
+                    current_mode = "CAMERA_LIGHT"
+                elif payload.get("intent") == "park_arm":
+                    current_mode = "TOOL_HANDLING"
             else:
                 print("[-] Could not parse prompt into a valid command schema envelope.")
         except Exception as e:
@@ -462,6 +506,33 @@ Examples:
     cmd_group.add_argument("--prev-slice", type=int, nargs="?", const=1, metavar="STEP", help="Rewind slices (default step: 1)")
     cmd_group.add_argument("--pick-tool", choices=["scalpel", "scissors", "forceps", "tweezers"], help="Pick surgical tool")
     cmd_group.add_argument("--park-arm", action="store_true", help="Park robot arm to standby")
+    cmd_group.add_argument("--reset-camera", action="store_true", help="Reset camera to overhead home pose")
+    cmd_group.add_argument(
+        "--move-camera",
+        choices=["LEFT", "RIGHT", "UP", "DOWN", "FORWARD", "BACKWARD"],
+        type=str.upper,
+        help="Jog camera linearly in camera frame",
+    )
+    cmd_group.add_argument(
+        "--distance-cm",
+        type=float,
+        default=None,
+        metavar="CM",
+        help="Optional distance in cm for --move-camera (1.0-25.0, default: 5.0)",
+    )
+    cmd_group.add_argument(
+        "--tilt-camera",
+        choices=["UP", "DOWN", "LEFT", "RIGHT"],
+        type=str.upper,
+        help="Tilt camera angularly around its optical center (pitch/yaw)",
+    )
+    cmd_group.add_argument(
+        "--angle-deg",
+        type=float,
+        default=None,
+        metavar="DEG",
+        help="Optional angle in degrees for --tilt-camera (1.0-45.0, default: 15.0)",
+    )
     cmd_group.add_argument("--halt", action="store_true", help="Trigger EMERGENCY HALT (Priority HIGH)")
     cmd_group.add_argument("--clear", action="store_true", help="Clear emergency state (+Z ascent)")
     cmd_group.add_argument("--log-event", type=str, metavar="NAME", help="Log surgical milestone event")
@@ -473,8 +544,8 @@ Examples:
 
     try:
         # Mode validation for tool handling commands
-        if args.mode != "TOOL_HANDLING" and (args.pick_tool or args.park_arm):
-            print(f"[-] Rejection: Robot is in {args.mode} mode; cannot execute tool handling without switching mode.")
+        if args.mode != "TOOL_HANDLING" and args.pick_tool:
+            print(f"[-] Rejection: Robot is in {args.mode} mode; cannot execute pick_tool without switching mode.")
             return
 
         # 1. Preset sequences
@@ -511,6 +582,24 @@ Examples:
             payload = make_envelope("pick_tool", "TOOL_HANDLING", f"hand me the {args.pick_tool}", slots={"tool_identifier": args.pick_tool})
         elif args.park_arm:
             payload = make_envelope("park_arm", "TOOL_HANDLING", "park arm", slots={})
+        elif args.reset_camera:
+            payload = make_envelope("reset_camera", "CAMERA_LIGHT", "reset camera", slots={})
+        elif args.move_camera:
+            slots = {"direction": args.move_camera}
+            transcript = f"camera {args.move_camera.lower()}"
+            if args.distance_cm is not None:
+                dist = round(max(1.0, min(25.0, float(args.distance_cm))), 2)
+                slots["distance_cm"] = dist
+                transcript += f" {dist} cm"
+            payload = make_envelope("move_camera", "CAMERA_LIGHT", transcript, slots=slots)
+        elif args.tilt_camera:
+            slots = {"direction": args.tilt_camera}
+            transcript = f"tilt {args.tilt_camera.lower()}"
+            if args.angle_deg is not None:
+                angle = round(max(1.0, min(45.0, float(args.angle_deg))), 2)
+                slots["angle_deg"] = angle
+                transcript += f" {angle} degrees"
+            payload = make_envelope("tilt_camera", "CAMERA_LIGHT", transcript, slots=slots)
         elif args.log_event:
             event_name = args.log_event.strip()
             slots = {"event_name": event_name}
@@ -526,7 +615,7 @@ Examples:
 
         if payload:
             sender.send(payload)
-        elif not any([args.preset, args.halt, args.clear, args.open_scan, args.close_scan, args.zoom_in, args.zoom_out, args.slice, args.next_slice, args.prev_slice, args.pick_tool, args.park_arm, args.log_event, args.prompt]):
+        elif not any([args.preset, args.halt, args.clear, args.open_scan, args.close_scan, args.zoom_in, args.zoom_out, args.slice, args.next_slice, args.prev_slice, args.pick_tool, args.park_arm, args.reset_camera, args.move_camera, args.tilt_camera, args.log_event, args.prompt]):
             interactive_loop(sender, initial_mode=args.mode)
     finally:
         sender.close()

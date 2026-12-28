@@ -114,6 +114,34 @@ def test_sim_rg2_gripper():
     assert isinstance(gripper.is_grip_detected, bool)
     assert isinstance(gripper.width_mm, float)
 
+    # Safe close defaults to unified 4.0 mm / 5.0 N
+    safe_state = gripper.safe_close()
+    assert isinstance(safe_state, dict)
+    assert abs(safe_state["width_mm"] - SimRG2Gripper.SAFE_CLOSE_WIDTH_MM) < 3.0
+
+
+def test_rg2_safe_close_dispatches_unified_defaults(monkeypatch):
+    """Verifies RG2Gripper.safe_close() delegates to move(4.0, force_n=5.0) while keeping MIN_WIDTH_MM=0.0."""
+    from src.actuators.sim_ws.rg2_control import RG2Gripper
+
+    assert RG2Gripper.MIN_WIDTH_MM == 0.0
+    assert RG2Gripper.SAFE_CLOSE_WIDTH_MM == 4.0
+    assert RG2Gripper.SAFE_CLOSE_FORCE_N == 5.0
+
+    calls = []
+    gripper = RG2Gripper(ip="127.0.0.1")
+    monkeypatch.setattr(
+        gripper,
+        "move",
+        lambda width_mm, force_n=20.0, wait_for_idle=True: (
+            calls.append((width_mm, force_n)) or {"width_mm": width_mm, "busy": False, "grip_detected": False}
+        ),
+    )
+
+    state = gripper.safe_close()
+    assert calls == [(4.0, 5.0)]
+    assert state["width_mm"] == 4.0
+
 
 def test_hal_singleton_sharing():
     """Verifies get_robot_interfaces and get_gripper share the exact same simulation instance."""

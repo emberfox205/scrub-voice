@@ -154,22 +154,6 @@ def test_beamform_multiple_targets(bf):
     assert res[0].dtype == np.float32
     assert res[1].dtype == np.float32
 
-def test_wiener_masking_cross_talk_reduction(bf):
-    """
-    Simulate two simultaneous speakers at 60° and 180°.
-    Verify that spatial masking suppresses speaker 2 from stream 1.
-    """
-    audio_spk1, _ = make_simulated_source(bf, angle_deg=60.0)
-    audio_spk2, _ = make_simulated_source(bf, angle_deg=180.0)
-    mixed = audio_spk1 + audio_spk2
-
-    streams = bf.beamform(mixed, target_angles=[60.0, 180.0], apply_wiener_mask=True)
-    assert len(streams) == 2
-    assert streams[0].shape == (8000,)
-    assert streams[1].shape == (8000,)
-    assert not np.isnan(streams[0]).any()
-    assert not np.isnan(streams[1]).any()  
-
 def test_wiener_mask_actually_attenuates_interferer(bf):
     """
     Verify that enabling the Wiener mask strictly reduces 
@@ -193,37 +177,38 @@ def test_wiener_mask_actually_attenuates_interferer(bf):
         f"ratio={raw_leak_energy / (wiener_leak_energy + 1e-12):.2f}x"
     )
 
-    def test_wiener_mask_floor_and_bounds(bf):
-        """
-        - Test the wiener_mask method directly with synthetic STFT tensors
-        - Verify that gain values stay between floor and 1.0
-        """
-        # 2 targets, 257 freqs, 30 frames
-        # Target 0 has high power, Target 1 has near-zero power   
-        Y_stft = np.zeros((2, 257, 30), dtype=np.complex64)
-        Y_stft[0, :, :] = 10.0 + 0j
-        Y_stft[1, :, :] = 0.01 + 0j
+def test_wiener_mask_floor_and_bounds(bf):
+    """
+    - Test the wiener_mask method directly with synthetic STFT tensors
+    - Verify that gain values stay between floor and 1.0
+    """
+    # 2 targets, 257 freqs, 30 frames
+    # Target 0 has high power, Target 1 has near-zero power
+    Y_stft = np.zeros((2, 257, 30), dtype=np.complex64)
+    Y_stft[0, :, :] = 10.0 + 0j
+    Y_stft[1, :, :] = 0.01 + 0j
 
-        masked = bf.wiener_mask(Y_stft.copy())
+    masked = bf.wiener_mask(Y_stft.copy())
 
-        # Target 0 should be largely untouched (near 10.0)
-        assert np.allclose(np.abs(masked[0]), 10.0, rtol=0.1)
+    # Target 0 should be largely untouched (near 10.0)
+    assert np.allclose(np.abs(masked[0]), 10.0, rtol=0.1)
 
-        # Target 1 should be clamped at exactly floor (0.10 of its energy)
-        assert np.all(np.abs(masked[1]) >= 0.01 * 0.10 - 1e-6)    
+    # Target 1 should be clamped at exactly floor (0.10 of its energy)
+    assert np.all(np.abs(masked[1]) >= 0.01 * 0.10 - 1e-6)
 
-    def test_wiener_mask_three_speakers(bf):
-        # Passing 3 distinct angles must return 3 valid streams
-        chunk = np.random.randn(6, 8000).astype(np.float32)
-        angles = [0.0, 120.0, 240.0]
 
-        streams = bf.beamform(chunk, target_angles=angles, apply_wiener_mask=True)
+def test_wiener_mask_three_speakers(bf):
+    # Passing 3 distinct angles must return 3 valid streams
+    chunk = np.random.randn(6, 8000).astype(np.float32)
+    angles = [0.0, 120.0, 240.0]
 
-        assert len(streams) == 3
-        for s in streams:
-            assert s.shape == (8000,)
-            assert s.dtype == np.float32
-            assert not np.isnan(s).any() 
+    streams = bf.beamform(chunk, target_angles=angles, apply_wiener_mask=True)
+
+    assert len(streams) == 3
+    for s in streams:
+        assert s.shape == (8000,)
+        assert s.dtype == np.float32
+        assert not np.isnan(s).any()
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])

@@ -17,7 +17,7 @@ from src.actuators.handlers import (
     ACTUATOR_HANDLERS,
     handle_actuator_command,
 )
-from src.actuators.pipeline import MissionResult
+from src.actuators.control.motion_primitives import MissionResult
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WAYPOINTS_PATH = REPO_ROOT / "src" / "actuators" / "waypoints.json"
@@ -138,7 +138,7 @@ class TestActuatorContextAndHandlers(unittest.TestCase):
         self.assertIsNone(self.context.last_error)
         self.assertIsNone(self.context.held_tool)
         self.mock_rtde_c.moveJ.assert_called()
-        self.mock_gripper.close.assert_called()
+        self.mock_gripper.safe_close.assert_called()
 
     def test_emergency_state_and_preemption_gating(self):
         """EMERGENCY locks out normal commands; emergency intents preempt both BUSY and EMERGENCY."""
@@ -187,7 +187,8 @@ class TestActuatorContextAndHandlers(unittest.TestCase):
         self.assertEqual(self.context.held_tool, "scalpel")
         self.mock_rtde_c.stopJ.assert_called()
 
-        # 2. clear_emergency moves to home_pose fallback (no emergency_clear_pose yet), stays EMERGENCY
+        # 2. clear_emergency falls back to home_pose when emergency_clear_pose is absent, staying EMERGENCY
+        self.context.waypoints.pop("emergency_clear_pose", None)
         self.mock_rtde_c.moveJ.reset_mock()
         res_clear = handle_actuator_command(
             self.context,
@@ -278,36 +279,10 @@ class TestActuatorContextAndHandlers(unittest.TestCase):
             self.assertIn("Unknown tool", res_unknown["reason"])
 
     @patch("src.actuators.handlers.tool_handlers.ToolRetrievalPipeline.execute")
-    def test_pick_tool_successful_execution(self, mock_pipeline):
-        """Successful pick_tool updates held_tool and restores state to IDLE."""
-        mock_pipeline.return_value = MissionResult(
-            success=True,
-            target="scalpel",
-            phase="completed",
-            message="Mission executed successfully",
-            grip_detected=True,
-            handover_released=True,
-            elapsed_time_s=1.25,
-        )
-
-        cmd = {
-            "command_id": "cmd_pick_scalpel",
-            "intent": "pick_tool",
-            "status": "EXECUTE",
-            "slots": {"tool_identifier": "scalpel"},
-        }
-        res = handle_actuator_command(self.context, cmd)
-        self.assertTrue(res["success"])
-        self.assertFalse(res["rejected"])
-        self.assertEqual(res["tool"], "scalpel")
-        self.assertEqual(self.context.held_tool, "scalpel")
-        self.assertEqual(self.context.state, RobotState.IDLE)
-        mock_pipeline.assert_called_once()
-
-    @patch("src.actuators.handlers.tool_handlers.ToolRetrievalPipeline.execute")
     def test_pick_tool_canonical_tools_execution(self, mock_pipeline):
-        """Canonical tools (tweezers, forceps) execute cleanly and restore IDLE state."""
-        for tool in ("tweezers", "forceps"):
+        """Canonical tools execute cleanly, update held_tool, and restore IDLE state."""
+        for tool in ("scalpel", "tweezers", "forceps"):
+            mock_pipeline.reset_mock()
             mock_pipeline.return_value = MissionResult(
                 success=True,
                 target=tool,
@@ -329,6 +304,8 @@ class TestActuatorContextAndHandlers(unittest.TestCase):
             self.assertFalse(res["rejected"])
             self.assertEqual(res["tool"], tool)
             self.assertEqual(self.context.held_tool, tool)
+            self.assertEqual(self.context.state, RobotState.IDLE)
+            mock_pipeline.assert_called_once()
 
     @patch("src.actuators.handlers.tool_handlers.ToolRetrievalPipeline.execute")
     def test_pick_tool_failure_enters_fault_state(self, mock_pipeline):
@@ -353,6 +330,241 @@ class TestActuatorContextAndHandlers(unittest.TestCase):
         self.assertFalse(res["success"])
         self.assertEqual(self.context.state, RobotState.FAULT)
         self.assertIn("Grasp verification failed", self.context.last_error)
+
+    def test_reset_camera_success_and_mode_transition(self):
+        """reset_camera moves to camera_start_pose and transitions mode to CAMERA_LIGHT."""
+        self.assertIn("reset_camera", ACTUATOR_HANDLERS)
+        cmd = {
+            "command_id": "cmd_reset_cam_001",
+            "intent": "reset_camera",
+            "category": "CAMERA_LIGHT",
+            "status": "EXECUTE",
+            "slots": {},
+        }
+        res = handle_actuator_command(self.context, cmd)
+        self.assertTrue(res["success"])
+        self.assertFalse(res["rejected"])
+        self.assertEqual(res["intent"], "reset_camera")
+        self.assertEqual(self.context.state, RobotState.IDLE)
+        self.assertEqual(self.context.mode, OperationalMode.CAMERA_LIGHT)
+
+        expected_joints = self.context.waypoints["camera_start_pose"]["joints_rad"]
+        self.mock_rtde_c.moveJ.assert_called()
+        self.assertEqual(self.mock_rtde_c.moveJ.call_args[0][0], expected_joints)
+        self.mock_gripper.safe_close.assert_called()
+        self.mock_gripper.close.assert_not_called()
+
+        # park_arm from CAMERA_LIGHT should succeed and restore TOOL_HANDLING mode
+        res_park = handle_actuator_command(
+            self.context,
+            {"command_id": "cmd_park_from_cam", "intent": "park_arm", "status": "EXECUTE", "slots": {}},
+        )
+        self.assertTrue(res_park["success"])
+        self.assertEqual(self.context.mode, OperationalMode.TOOL_HANDLING)
+
+    def test_reset_camera_rejected_when_holding_tool_or_unexpected_slots(self):
+        """reset_camera is rejected if a surgical tool is held or unexpected slots are passed."""
+        self.context.held_tool = "scalpel"
+        res_held = handle_actuator_command(
+            self.context,
+            {"command_id": "cmd_reset_cam_held", "intent": "reset_camera", "status": "EXECUTE", "slots": {}},
+        )
+        self.assertFalse(res_held["success"])
+        self.assertTrue(res_held["rejected"])
+        self.assertIn("scalpel", res_held["reason"])
+
+        self.context.held_tool = None
+        res_slots = handle_actuator_command(
+            self.context,
+            {
+                "command_id": "cmd_reset_cam_slots",
+                "intent": "reset_camera",
+                "status": "EXECUTE",
+                "slots": {"direction": "LEFT"},
+            },
+        )
+        self.assertFalse(res_slots["success"])
+        self.assertTrue(res_slots["rejected"])
+        self.assertIn("no slots", res_slots["reason"])
+
+    def test_reset_camera_aborted_preserves_emergency(self):
+        """Emergency abort during reset_camera preserves RobotState.EMERGENCY."""
+        def _abort_and_emg(*args, **kwargs):
+            self.context.trigger_abort()
+            self.context.transition_to(RobotState.EMERGENCY, error="Halt during reset_camera")
+
+        self.mock_rtde_c.moveJ.side_effect = _abort_and_emg
+        res = handle_actuator_command(
+            self.context,
+            {"command_id": "cmd_reset_cam_abort", "intent": "reset_camera", "status": "EXECUTE", "slots": {}},
+        )
+        self.assertFalse(res["success"])
+        self.assertEqual(self.context.state, RobotState.EMERGENCY)
+
+    def test_move_camera_gating_execution_and_boundary_rejection(self):
+        """move_camera requires CAMERA_LIGHT, uses fixed 0.05 m/s moveL, and keeps IDLE on rejection."""
+        self.assertIn("move_camera", ACTUATOR_HANDLERS)
+
+        # 1. Rejected in TOOL_HANDLING mode
+        res_mode = handle_actuator_command(
+            self.context,
+            {
+                "command_id": "cmd_move_cam_wrong_mode",
+                "intent": "move_camera",
+                "category": "CAMERA_LIGHT",
+                "status": "EXECUTE",
+                "slots": {"direction": "LEFT", "distance_cm": 10.0},
+            },
+        )
+        self.assertFalse(res_mode["success"])
+        self.assertTrue(res_mode["rejected"])
+
+        # Switch to CAMERA_LIGHT and configure realistic camera_start_pose telemetry on mocks
+        self.context.switch_mode(OperationalMode.CAMERA_LIGHT)
+        cam_q = self.context.waypoints["camera_start_pose"]["joints_rad"]
+        cam_tcp = self.context.waypoints["camera_start_pose"]["tcp_pose"]
+        self.mock_rtde_r.getActualQ.return_value = cam_q
+        self.mock_rtde_r.getActualTCPPose.return_value = cam_tcp
+        self.mock_rtde_c.getInverseKinematics.side_effect = lambda pose, qnear=None: list(qnear)
+        self.mock_rtde_c.moveL.return_value = True
+
+        # 2. Valid non-default move_camera (12.5 cm) executes moveL at fixed speed=0.05
+        res_ok = handle_actuator_command(
+            self.context,
+            {
+                "command_id": "cmd_move_cam_ok",
+                "intent": "move_camera",
+                "category": "CAMERA_LIGHT",
+                "status": "EXECUTE",
+                "slots": {"direction": "LEFT", "distance_cm": 12.5},
+            },
+        )
+        self.assertTrue(res_ok["success"])
+        self.assertEqual(res_ok["direction"], "LEFT")
+        self.assertEqual(res_ok["distance_cm"], 12.5)
+        self.assertEqual(self.context.state, RobotState.IDLE)
+        self.assertEqual(self.context.mode, OperationalMode.CAMERA_LIGHT)
+        self.mock_rtde_c.moveL.assert_called_once()
+        from src.actuators.control.motion_primitives import CAMERA_MOVE_SPEED_M_S
+        self.assertEqual(self.mock_rtde_c.moveL.call_args.kwargs["speed"], CAMERA_MOVE_SPEED_M_S)
+
+        # 3. Boundary violation (near floor Z=0.09, FORWARD plunges below Z_min=0.08) rejects cleanly in IDLE
+        self.mock_rtde_c.moveL.reset_mock()
+        low_tcp = [cam_tcp[0], cam_tcp[1], 0.09, cam_tcp[3], cam_tcp[4], cam_tcp[5]]
+        self.mock_rtde_r.getActualTCPPose.return_value = low_tcp
+        res_rej = handle_actuator_command(
+            self.context,
+            {
+                "command_id": "cmd_move_cam_floor",
+                "intent": "move_camera",
+                "category": "CAMERA_LIGHT",
+                "status": "EXECUTE",
+                "slots": {"direction": "FORWARD", "distance_cm": 10.0},
+            },
+        )
+        self.assertFalse(res_rej["success"])
+        self.assertTrue(res_rej["rejected"])
+        self.assertIn("safety floor", res_rej["reason"])
+        self.assertEqual(self.context.state, RobotState.IDLE)
+        self.assertEqual(self.context.mode, OperationalMode.CAMERA_LIGHT)
+        self.mock_rtde_c.moveL.assert_not_called()
+
+    def test_tilt_camera_gating_execution_and_rejections(self):
+        """tilt_camera requires CAMERA_LIGHT, validates slots/cone, uses moveL, and stays IDLE on rejection."""
+        self.assertIn("tilt_camera", ACTUATOR_HANDLERS)
+
+        # 1. Rejected in TOOL_HANDLING mode
+        res_mode = handle_actuator_command(
+            self.context,
+            {
+                "command_id": "cmd_tilt_wrong_mode",
+                "intent": "tilt_camera",
+                "category": "CAMERA_LIGHT",
+                "status": "EXECUTE",
+                "slots": {"direction": "DOWN", "angle_deg": 15.0},
+            },
+        )
+        self.assertFalse(res_mode["success"])
+        self.assertTrue(res_mode["rejected"])
+
+        # Switch to CAMERA_LIGHT with realistic camera_start_pose telemetry
+        self.context.switch_mode(OperationalMode.CAMERA_LIGHT)
+        cam_q = self.context.waypoints["camera_start_pose"]["joints_rad"]
+        cam_tcp = self.context.waypoints["camera_start_pose"]["tcp_pose"]
+        self.mock_rtde_r.getActualQ.return_value = cam_q
+        self.mock_rtde_r.getActualTCPPose.return_value = cam_tcp
+        self.mock_rtde_c.getInverseKinematics.side_effect = lambda pose, qnear=None: list(qnear)
+        self.mock_rtde_c.moveL.return_value = True
+
+        # 2. Invalid direction / out-of-range angle rejects without moving
+        res_bad_dir = handle_actuator_command(
+            self.context,
+            {
+                "command_id": "cmd_tilt_bad_dir",
+                "intent": "tilt_camera",
+                "category": "CAMERA_LIGHT",
+                "status": "EXECUTE",
+                "slots": {"direction": "FORWARD", "angle_deg": 15.0},
+            },
+        )
+        self.assertTrue(res_bad_dir["rejected"])
+        res_bad_ang = handle_actuator_command(
+            self.context,
+            {
+                "command_id": "cmd_tilt_bad_ang",
+                "intent": "tilt_camera",
+                "category": "CAMERA_LIGHT",
+                "status": "EXECUTE",
+                "slots": {"direction": "UP", "angle_deg": 60.0},
+            },
+        )
+        self.assertTrue(res_bad_ang["rejected"])
+        self.mock_rtde_c.moveL.assert_not_called()
+
+        # 3. Default angle_deg (15.0) executes moveL at speed=0.15 and returns to IDLE
+        res_ok = handle_actuator_command(
+            self.context,
+            {
+                "command_id": "cmd_tilt_default",
+                "intent": "tilt_camera",
+                "category": "CAMERA_LIGHT",
+                "status": "EXECUTE",
+                "slots": {"direction": "DOWN"},
+            },
+        )
+        self.assertTrue(res_ok["success"])
+        self.assertEqual(res_ok["direction"], "DOWN")
+        self.assertEqual(res_ok["angle_deg"], 15.0)
+        self.assertEqual(self.context.state, RobotState.IDLE)
+        self.assertEqual(self.context.mode, OperationalMode.CAMERA_LIGHT)
+        self.mock_rtde_c.moveL.assert_called_once()
+        from src.actuators.control.motion_primitives import CAMERA_TILT_SPEED_M_S
+        self.assertEqual(self.mock_rtde_c.moveL.call_args.kwargs["speed"], CAMERA_TILT_SPEED_M_S)
+
+        # 4. Cumulative tilt cone violation (> 60 deg from camera_start_pose) rejects cleanly in IDLE
+        import math
+        from src.actuators.kinematics import compute_camera_tilt, load_camera_extrinsics
+
+        t_tcp_cam = load_camera_extrinsics()
+        already_tilted = compute_camera_tilt(cam_tcp, "DOWN", math.radians(45.0), t_tcp_cam)
+        self.mock_rtde_r.getActualTCPPose.return_value = already_tilted
+        self.mock_rtde_c.moveL.reset_mock()
+
+        res_cone = handle_actuator_command(
+            self.context,
+            {
+                "command_id": "cmd_tilt_cone",
+                "intent": "tilt_camera",
+                "category": "CAMERA_LIGHT",
+                "status": "EXECUTE",
+                "slots": {"direction": "DOWN", "angle_deg": 30.0},
+            },
+        )
+        self.assertFalse(res_cone["success"])
+        self.assertTrue(res_cone["rejected"])
+        self.assertIn("tilt cone", res_cone["reason"].lower())
+        self.assertEqual(self.context.state, RobotState.IDLE)
+        self.mock_rtde_c.moveL.assert_not_called()
 
 
 if __name__ == "__main__":

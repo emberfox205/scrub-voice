@@ -21,7 +21,7 @@ import orjson
 import zmq
 
 from src.actuators.context import ActuatorContext, RobotState
-from src.actuators.pipeline import MissionResult
+from src.actuators.control.motion_primitives import MissionResult
 from src.actuators.service import ActuatorService
 from src.orchestrator.dispatcher import CommandDispatcher
 
