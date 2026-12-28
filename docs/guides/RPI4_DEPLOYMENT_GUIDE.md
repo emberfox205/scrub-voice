@@ -113,10 +113,10 @@ python -m src.orchestrator.supervisor --enable-actuators
 # Direct tool command
 python test/test_monitor_prompt.py --pick-tool scalpel
 
-# Or interactive menu with operational mode switching ([M])
+# Or interactive console (`reset camera` enters CAMERA_LIGHT; `park arm` returns to TOOL_HANDLING)
 python test/test_monitor_prompt.py
 ```
-*Note: Ensure the arm is parked (`park_arm`) before switching operational modes from `TOOL_HANDLING` to `CAMERA_LIGHT`.*
+*Note: Ensure the arm is parked (`park_arm`, empty gripper) before switching to `CAMERA_LIGHT` via `reset_camera`.*
 
 ---
 

@@ -52,21 +52,28 @@ src/monitor/
 ├── handlers/                 # Modular intent pre-processors
 │   ├── __init__.py           # Exports HANDLERS and handle_command
 │   ├── emergency_handlers.py # halt_emergency, clear_emergency
-│   ├── event_handlers.py     # log_event (EMR milestone auditing)
+│   ├── event_handlers.py     # log_event (surgical milestone auditing)
 │   ├── registry.py           # Explicit HANDLERS map and handle_command
 │   ├── scan_handlers.py      # open_scan, close_scan, zoom_display, navigate_slice
 │   └── tool_handlers.py      # pick_tool, park_arm
 ├── server.py                 # FastAPI HTTP + WebSocket application gateway
 ├── state.py                  # MonitorState (encapsulated invariants) and RobotTelemetry
-└── static/                   # 100% offline static assets (zero CDNs)
-    ├── app.js                # WebSocket client & OHIF scan viewport renderer
-    ├── index.html            # Carbon g100 flush grid layout
-    ├── style.css             # 1px hairline dividers (#393939), IBM Plex Sans
-    └── scans/                # Open-source CC-licensed clinical scans
-        ├── ct.jpg            # 512×512 axial head CT slice
-        ├── mri.jpg           # 1080×1080 axial brain MRI T2 slice
-        └── xray.jpg          # Clinical PA chest radiograph
+├── static/                   # 100% offline static assets (zero CDNs)
+│   ├── app.js                # WebSocket client, OHIF viewport & Carbon component bindings
+│   ├── index.html            # Headerless Carbon g100 condensed 2x CSS Grid layout
+│   ├── style.css             # Compiled layout CSS from ui/monitor.scss
+│   ├── vendor/               # Pre-bundled offline Carbon Web Components, styles, & IBM Plex woff2
+│   └── scans/                # Open-source CC-licensed clinical scans
+│       ├── ct.jpg            # 512×512 axial head CT slice
+│       ├── mri.jpg           # 1080×1080 axial brain MRI T2 slice
+│       └── xray.jpg          # Clinical PA chest radiograph
+└── ui/                       # Carbon Web Components & SCSS build config (outputs into static/)
 ```
+
+* To rebuild static Carbon assets after editing `src/monitor/ui/monitor.scss`:
+  ```bash
+  cd src/monitor/ui && npm install && npm run build
+  ```
 
 ---
 

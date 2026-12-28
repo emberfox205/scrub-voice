@@ -85,11 +85,7 @@ addopts = [
     "--ignore=test/test_denoiser_eval.py",
     "--ignore=test/test_monitor_prompt.py",
     "--ignore=test/test_vision_grasp.py",
-    "--ignore=src/dsp/test/live_vad_hardware.py",
-    "--ignore=src/dsp/test/live_streamer_vad.py",
-    "--ignore=src/dsp/test/live_vad_localizer.py",
-    "--ignore=src/dsp/test/live_beamformer_integration.py",
-    "--ignore=src/dsp/test/plot_spatial_spectrum.py",
+    "--ignore=src/dsp/test/test_phat_vs_clean.py",
 ]
 filterwarnings = [
     "ignore::DeprecationWarning",

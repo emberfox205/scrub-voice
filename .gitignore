@@ -90,3 +90,6 @@ MUJOCO_LOG.TXT
 sim_*.jpg
 sim_*.png
 
+# Node.js UI build dependencies (src/monitor/ui/)
+node_modules/
+

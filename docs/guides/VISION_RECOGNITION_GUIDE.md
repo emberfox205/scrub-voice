@@ -144,7 +144,17 @@ Rather than blindly grasping the center-of-mass (which may pinch blade shears or
 * **Scalpels, Knives**: $30\%$ from blade tip $\rightarrow$ targets the forward neck behind the blade mount.
 * **Pens, Slender Cylinders**: $45\%$ from tip $\rightarrow$ targets the central barrel.
 
-### 2. Robot Coordinate Transformation (6-DOF Hand-Eye Kinematics)
+### 2. Masked Depth Lookup & Live 3D Tray-Plane Fallback
+
+To prevent specular reflections on stainless-steel instruments from causing depth dropouts or flying-pixel XY shifts, `GraspEstimator._resolve_depth()` uses a layered depth strategy:
+
+1. **Mask-constrained stereo (Primary):** Intersects the `5×5` patch around `(round(gu), round(gv))` with the 1-px eroded interior tool mask (falling back to the raw mask if fewer than 3 valid pixels remain), excluding background tray pixels and boundary artifacts.
+2. **Live 3D tray-plane ray–plane intersection (Fallback):** Fits a 3D plane ($n \cdot P + b = 0$) in camera coordinates via 2-pass SVD to valid matte tray pixels in a dilated ring (`3–20 px`) outside the tool mask, then intersects the grasp pixel's ray with that plane minus the nominal tool half-height. Used automatically whenever shiny steel drops out (`0` / `NaN`) or masked stereo deviates by `> 40 mm` from the surrounding tray plane. Because the plane is fitted live in camera coordinates, it adapts automatically to tray height or tilt changes.
+3. **Mask-interior PCA & transverse shank re-centering:** PCA runs on filled mask interior pixels rather than sparse contour vertices, and `grasp_pt` is re-centered transversely onto the local shank midpoint within `±4 px` along the longitudinal axis.
+
+Each `GraspEstimate` reports `depth_source` (`"stereo"`, `"tray_plane_fallback"`, `"none"`, or `"fallback_scan_height"`) and `depth_valid_ratio`, which `acquire_and_estimate_grasp()` logs alongside `pixel_grasp`, `camera_coords_m`, and live `tray_tcp`.
+
+### 3. Robot Coordinate Transformation (6-DOF Hand-Eye Kinematics)
 
 The estimator loads `src/actuators/camera_extrinsics.json` with the full 6-DOF Hand-Eye transformation matrix ($^{tcp}T_{cam}$):
 
@@ -186,12 +196,12 @@ Verifies image frame acquisition, contour segmentation, PCA major-axis calculati
 
 ## 8. Exposure, Gain & USB Bandwidth Architecture
 
-### 1. Deterministic Manual Exposure & Gain (Standard Robotic Mode)
-To eliminate latency jitter, auto-exposure hunting, and brightness fluctuations caused by reflective stainless steel instruments or fiducial targets, the camera locks to deterministic manual mode by default:
+### 1. Deterministic Manual Exposure, Warmup & Multi-Frame Depth Median
+To eliminate auto-exposure hunting on RGB and cold-start stereo IR depth dropouts on reflective stainless steel instruments, `RealSenseStream.capture_snapshot()` uses:
 * **Framerate**: `15 FPS` (doubles the maximum allowable shutter window while halving USB bandwidth)
-* **Exposure**: `66000` μs (66ms shutter duration, capturing 2× more physical photons than 30 FPS)
-* **Gain**: `32` (clean analog amplification without digital noise)
-* **Warmup**: `2 frames` (~0.13s instantaneous buffer flush)
+* **RGB Exposure**: `DEFAULT_EXPOSURE_US = 66000` (66 ms). On D435 color sensors where `rs.option.exposure` uses `100 µs` (`0.1 ms`) steps (`1–10000`), `_configure_color_sensor()` automatically converts `66000 µs → 660`, clamps to the hardware range, applies `gain` (`32`) and `auto_white_balance` independently, and logs hardware read-backs at `INFO`.
+* **Warmup**: `DEFAULT_WARMUP_FRAMES = 20` (~1.33 s @ 15 FPS) so stereo IR auto-exposure and the projector stabilize after a cold pipeline start.
+* **Temporal Depth Median**: `DEFAULT_DEPTH_MEDIAN_FRAMES = 5` (~0.33 s @ 15 FPS) computes a per-pixel median across stationary depth frames, ignoring zero/NaN dropouts before stopping the pipeline.
 
 You can customize these via CLI flags if needed:
 ```bash

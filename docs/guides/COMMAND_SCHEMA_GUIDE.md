@@ -87,8 +87,8 @@ Emergency commands always enforce `priority: "HIGH"` and take immediate preceden
 
 | Intent | Spoken Examples | Required Slots | Optional Slots | Default Values & Omission Behavior | Subsystem Actuation |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`move_camera`** | *"Camera left 5 cm"*, *"Move up"*, *"Camera forward"* | `direction`: `string`<br>Allowed: `["LEFT", "RIGHT", "UP", "DOWN", "FORWARD", "BACKWARD"]` | `distance_cm`: `number`<br>Range: `1.0` to `25.0` | If `distance_cm` omitted, defaults to **`5.0` cm**. | Relative linear translation along tool-frame axes (`poseTrans`) at steady $v = 0.05\text{ m/s}$. |
-| **`tilt_camera`** | *"Tilt down 15 degrees"*, *"Tilt right"*, *"Tilt up"* | `direction`: `string`<br>Allowed: `["UP", "DOWN", "LEFT", "RIGHT"]` | `angle_deg`: `number`<br>Range: `1.0` to `45.0` | If `angle_deg` omitted, defaults to **`15.0` degrees**. | Angular rotation around the Tool Center Point (TCP) in tool coordinates. |
+| **`move_camera`** | *"Camera left 5 cm"*, *"Camera up"*, *"Wand forward 10 cm"* | `direction`: `string`<br>Allowed: `["LEFT", "RIGHT", "UP", "DOWN", "FORWARD", "BACKWARD"]` | `distance_cm`: `number`<br>Range: `1.0` to `25.0` | If `distance_cm` omitted, defaults to **`5.0` cm**. | Relative linear translation along camera-frame axes (`moveL`) at steady $v = 0.05\text{ m/s}$ with 3D workspace & SVD singularity pre-flight validation. |
+| **`tilt_camera`** | *"Tilt down 15 degrees"*, *"Tilt right"*, *"Tilt up"* | `direction`: `string`<br>Allowed: `["UP", "DOWN", "LEFT", "RIGHT"]` | `angle_deg`: `number`<br>Range: `1.0` to `45.0` | If `angle_deg` omitted, defaults to **`15.0` degrees**. | Intrinsic camera-frame pitch/yaw pivoted around the camera optical center (`moveL`) with SLERP workspace/IK/singularity validation, `60°` cumulative tilt-cone, and joint/cable-wrap limits. |
 | **`reset_camera`** | *"Reset camera"*, *"Center view"*, *"Camera home"* | *(none)* | *(none)* | Parameterless (`slots: {}` enforced by schema). | Returns endoscope wand to predefined overhead laparoscopic home viewpoint. |
 
 ---

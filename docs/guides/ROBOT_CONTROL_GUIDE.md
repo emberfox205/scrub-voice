@@ -291,13 +291,15 @@ python -m src.orchestrator.supervisor --sim
 The test prompt console (`test/test_monitor_prompt.py`) provides operators with structured command dispatch and operational mode control:
 
 - **Operational Modes:**
-  - `TOOL_HANDLING` *(Active)*: Automated tray retrieval, affordance grasp estimation, sterile handover.
-  - `CAMERA_LIGHT` *(Deferred)*: Endoscope / surgical lighting manipulation and jogging.
-- **CLI Mode Argument:** Specify mode directly on the CLI:
+  - `TOOL_HANDLING` *(Default)*: Automated tray retrieval (`pick_tool`), affordance grasp estimation, sterile handover, and parking (`park_arm`).
+  - `CAMERA_LIGHT`: Overhead camera/light positioning (`reset_camera`), Cartesian jogging (`move_camera`), and optical-center tilting (`tilt_camera`).
+- **Command-Driven Mode Switching:** Modes transition automatically through anchor commands on the ZeroMQ bus:
+  - **Enter `CAMERA_LIGHT`:** Send `reset_camera` (e.g., `--reset-camera` or `"reset camera"` in the interactive console). Moves to `camera_start_pose` and switches mode to `CAMERA_LIGHT`. Enforces an empty-gripper safety interlock (`held_tool` must be `None`; run `park_arm` first if holding a tool).
+  - **Return to `TOOL_HANDLING`:** Send `park_arm` (e.g., `--park-arm` or `"park arm"`). Moves to `home_pose`, clears `held_tool`, switches mode back to `TOOL_HANDLING`, and restores `IDLE` (also recovers from `FAULT` or `EMERGENCY`).
+- **CLI Mode Argument:** Optionally pre-set the local mode check on the CLI:
   ```bash
   python test/test_monitor_prompt.py --mode TOOL_HANDLING --pick-tool scalpel
   ```
-- **Interactive Mode Switching:** In the interactive console (`python test/test_monitor_prompt.py`), option `[M]` toggles between `TOOL_HANDLING` and `CAMERA_LIGHT`. Mode switching enforces an empty gripper safety interlock (arm must be parked before switching).
 
 ---
 
