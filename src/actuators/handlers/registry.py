@@ -12,9 +12,14 @@ import logging
 from typing import Any, Callable, Dict
 
 from src.actuators.context import ActuatorContext, RobotState
+from src.actuators.handlers.camera_handlers import (
+    handle_move_camera,
+    handle_reset_camera,
+    handle_tilt_camera,
+)
 from src.actuators.handlers.emergency_handlers import handle_clear_emergency, handle_halt_emergency
 from src.actuators.handlers.tool_handlers import handle_park_arm, handle_pick_tool
-from src.actuators.pipeline import make_actuator_result
+from src.actuators.control.motion_primitives import make_actuator_result
 
 logger = logging.getLogger("actuators.handlers")
 
@@ -23,6 +28,9 @@ HandlerFunc = Callable[[ActuatorContext, Dict[str, Any]], Dict[str, Any]]
 ACTUATOR_HANDLERS: Dict[str, HandlerFunc] = {
     "pick_tool": handle_pick_tool,
     "park_arm": handle_park_arm,
+    "reset_camera": handle_reset_camera,
+    "move_camera": handle_move_camera,
+    "tilt_camera": handle_tilt_camera,
     "halt_emergency": handle_halt_emergency,
     "clear_emergency": handle_clear_emergency,
 }

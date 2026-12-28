@@ -215,8 +215,7 @@ class Supervisor:
             ]
             if self.sim:
                 actuator_cmd.append("--sim")
-                if self.headless:
-                    actuator_cmd.append("--headless")
+                actuator_cmd.append("--headless" if self.headless else "--no-headless")
             if self.robot_ip:
                 actuator_cmd.extend(["--robot-ip", self.robot_ip])
             if self.gripper_ip:
@@ -455,7 +454,12 @@ def main():
     parser.add_argument("--max-restarts", type=int, default=5, help="Maximum auto-restarts per service")
     parser.add_argument("--enable-actuators", action="store_true", help="Start Actuator Service for robot/gripper execution")
     parser.add_argument("--sim", action="store_true", help="Enable simulation mode for actuators")
-    parser.add_argument("--headless", action="store_true", default=True, help="Run simulation headless (default: True)")
+    parser.add_argument(
+        "--headless",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Run simulation headless (default: enabled; pass --no-headless for GUI)",
+    )
     parser.add_argument("--robot-ip", default=None, help="Physical UR10e robot IP")
     parser.add_argument("--gripper-ip", default=None, help="Physical RG-2 gripper IP")
     args = parser.parse_args()

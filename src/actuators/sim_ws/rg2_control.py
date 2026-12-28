@@ -23,6 +23,8 @@ class RG2Gripper:
     """
     MAX_WIDTH_MM = 110.0
     MIN_WIDTH_MM = 0.0
+    SAFE_CLOSE_WIDTH_MM = 4.0
+    SAFE_CLOSE_FORCE_N = 5.0
     MAX_FORCE_N = 40.0
     MIN_FORCE_N = 3.0
 
@@ -105,11 +107,19 @@ class RG2Gripper:
     def close(self, force_n: float = 20.0):
         return self.move(self.MIN_WIDTH_MM, force_n=force_n)
 
+    def safe_close(
+        self,
+        force_n: float = SAFE_CLOSE_FORCE_N,
+        width_mm: float = SAFE_CLOSE_WIDTH_MM,
+    ) -> dict:
+        """Gently closes empty gripper to a compact safe gap (default 4.0 mm, 5.0 N)."""
+        return self.move(width_mm, force_n=force_n)
+
 
 class MujocoRG2Adapter:
     """Adapter wrapping MujocoSimController with the RG2Gripper interface."""
 
-    def __init__(self, headless: bool = False, sim_controller=None):
+    def __init__(self, headless: bool | None = None, sim_controller=None):
         if sim_controller is not None:
             self.sim = sim_controller
         else:
@@ -129,6 +139,14 @@ class MujocoRG2Adapter:
 
     def close(self, force_n: float = 20.0):
         return self.sim.close_gripper(force_n=force_n)
+
+    def safe_close(
+        self,
+        force_n: float = RG2Gripper.SAFE_CLOSE_FORCE_N,
+        width_mm: float = RG2Gripper.SAFE_CLOSE_WIDTH_MM,
+    ) -> dict:
+        """Gently closes empty gripper to a compact safe gap (default 4.0 mm, 5.0 N)."""
+        return self.move(width_mm, force_n=force_n)
 
 
 def run_test_cycle(gripper):
@@ -161,14 +179,24 @@ def run_test_cycle(gripper):
 def main():
     parser = argparse.ArgumentParser(description="Control OnRobot RG-2 Gripper via Compute Box Modbus TCP or MuJoCo Simulation")
     parser.add_argument("ip", nargs="?", default=DEFAULT_GRIPPER_IP, help=f"Gripper/Compute Box IP (default: {DEFAULT_GRIPPER_IP})")
-    parser.add_argument("--width", type=float, default=None, help="Target gripper width in mm (0 - 110)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--width", type=float, default=None, help="Target gripper width in mm (0 - 110)")
+    mode.add_argument("--status", action="store_true", help="Query and print current gripper status")
+    mode.add_argument("--test", action="store_true", help="Run automated test motion")
     parser.add_argument("--force", type=float, default=20.0, help="Grip force limit in Newtons (3 - 40, default: 20)")
-    parser.add_argument("--status", action="store_true", help="Query and print current gripper status")
-    parser.add_argument("--test", action="store_true", help="Run automated test motion")
     parser.add_argument("--sim", action="store_true", help="Run in MuJoCo physics simulation mode")
-    parser.add_argument("--headless", action="store_true", help="Run simulation without 3D GUI window")
+    parser.add_argument(
+        "--headless",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Run simulation without 3D GUI window (default: auto-detect display)",
+    )
 
     args = parser.parse_args()
+
+    if not args.status and not args.test and args.width is None:
+        parser.print_help()
+        sys.exit(0)
 
     use_sim = args.sim or os.getenv("ROBOT_BACKEND", "").lower() in ("sim", "simulation", "mujoco")
     if use_sim:
@@ -179,7 +207,7 @@ def main():
     if args.status:
         state = gripper.get_state()
         print(f"RG-2 Status: Width = {state['width_mm']} mm | Busy = {state['busy']} | Grip = {state['grip_detected']}")
-    elif args.test or args.width is None:
+    elif args.test:
         run_test_cycle(gripper)
     else:
         state = gripper.move(args.width, force_n=args.force)

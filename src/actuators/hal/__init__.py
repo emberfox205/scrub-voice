@@ -20,6 +20,9 @@ from src.actuators.hal.sim_shims import (
     reset_shared_sim,
 )
 
+SAFE_CLOSE_WIDTH_MM = SimRG2Gripper.SAFE_CLOSE_WIDTH_MM
+SAFE_CLOSE_FORCE_N = SimRG2Gripper.SAFE_CLOSE_FORCE_N
+
 __all__ = [
     "get_robot_interfaces",
     "get_gripper",
@@ -28,6 +31,8 @@ __all__ = [
     "SimRTDEControlInterface",
     "SimRTDEReceiveInterface",
     "SimRG2Gripper",
+    "SAFE_CLOSE_WIDTH_MM",
+    "SAFE_CLOSE_FORCE_N",
 ]
 
 

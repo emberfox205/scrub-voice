@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import logging
-import os
 import signal
 import sys
 import threading
@@ -34,7 +33,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Scrub-Voice Actuator Service Daemon")
     parser.add_argument("--bus-addr", default=DEFAULT_BUS_ADDR, help="Command bus ZMQ URI")
     parser.add_argument("--sim", action="store_true", help="Run with simulated robot/gripper HAL")
-    parser.add_argument("--headless", action="store_true", help="Run simulation in headless mode (no MuJoCo GUI)")
+    parser.add_argument(
+        "--headless",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Run simulation in headless mode (default: auto-detect display)",
+    )
     parser.add_argument("--robot-ip", default=None, help="Physical UR10e robot IP address")
     parser.add_argument("--gripper-ip", default=None, help="Physical RG-2 Compute Box IP address")
     parser.add_argument("--waypoints", default=None, help="Path to waypoints.json")

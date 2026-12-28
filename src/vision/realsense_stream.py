@@ -25,9 +25,11 @@ DEFAULT_IMAGE_PATH = (
 )
 
 # Calibrated nominal indoor lighting defaults (300-600 lux)
-DEFAULT_EXPOSURE_US = 66000  # 66ms nominal exposure (full 15 FPS shutter window, 2x light collection)
-DEFAULT_GAIN = 32            # Clean analog sensor gain
-DEFAULT_WARMUP_FRAMES = 2    # Fixed minimal buffer clearance (instantaneous ~0.13s @ 15fps)
+DEFAULT_EXPOSURE_US = 16600             # 16.6 ms nominal indoor exposure (166 in D435 100 µs units; 60 Hz anti-flicker)
+REALSENSE_RGB_EXPOSURE_UNIT_US = 100.0  # D435 RGB rs.option.exposure uses 100 µs (0.1 ms) steps (range 1..10000)
+DEFAULT_GAIN = 32                       # Clean analog sensor gain
+DEFAULT_WARMUP_FRAMES = 20              # Stereo IR auto-exposure & projector stabilization (~1.33 s @ 15 FPS)
+DEFAULT_DEPTH_MEDIAN_FRAMES = 5         # Per-pixel temporal depth median on stationary tray (~0.33 s @ 15 FPS)
 
 try:
     import pyrealsense2 as rs
@@ -73,6 +75,7 @@ class RealSenseStream:
         exposure: int = DEFAULT_EXPOSURE_US,
         gain: int = DEFAULT_GAIN,
         enable_depth: bool = True,
+        auto_exposure: bool = False,
     ) -> None:
         """
         Args:
@@ -80,9 +83,10 @@ class RealSenseStream:
             width: Image width in pixels (default: 640 for robust USB 2/3 compatibility).
             height: Image height in pixels (default: 480).
             fps: Frame rate for camera streams (default: 15 for 2x exposure window).
-            exposure: Manual exposure in microseconds (default: 66000 μs / 66ms).
+            exposure: Manual exposure in microseconds (default: 16600 μs / 16.6ms).
             gain: Hardware analog gain (default: 32).
             enable_depth: Whether to negotiate and align depth stream (default: True).
+            auto_exposure: If True, keep RGB auto-exposure enabled instead of manual lock.
         """
         self.requested_source = source
         self.width = width
@@ -91,6 +95,7 @@ class RealSenseStream:
         self.exposure = exposure
         self.gain = gain
         self.enable_depth = enable_depth
+        self.auto_exposure = auto_exposure
 
         self.active_backend: Optional[str] = None
         self.pipeline: Optional[Any] = None
@@ -278,33 +283,107 @@ class RealSenseStream:
             return False
 
     def _configure_color_sensor(self, profile: Any) -> None:
-        """Locks sensor to deterministic manual exposure and analog gain."""
+        """
+        Locks the RGB sensor to deterministic manual exposure and analog gain.
+
+        Each option is applied independently so one unsupported/clamped setting
+        never aborts gain or white balance. On D435 color sensors, rs.option.exposure
+        uses 100 µs units (range 1..10000) rather than raw microseconds; values above
+        range.max are converted via REALSENSE_RGB_EXPOSURE_UNIT_US and clamped.
+        """
         try:
             dev = profile.get_device()
             color_sensor = dev.first_color_sensor()
             if not color_sensor:
                 return
+        except Exception as ex:
+            logger.debug("Could not access RealSense color sensor: %s", ex)
+            return
 
-            # Explicitly disable auto-exposure (eliminates all AE hunting & underexposure)
+        # 1. Auto-exposure vs manual exposure lock
+        if self.auto_exposure:
+            try:
+                if color_sensor.supports(rs.option.enable_auto_exposure):
+                    color_sensor.set_option(rs.option.enable_auto_exposure, 1)
+                if color_sensor.supports(rs.option.enable_auto_white_balance):
+                    color_sensor.set_option(rs.option.enable_auto_white_balance, 1)
+                logger.info("RealSense color sensor configured: auto_exposure=1, awb=1")
+            except Exception as ex:
+                logger.warning("Could not enable color auto-exposure: %s", ex)
+            return
+
+        try:
             if color_sensor.supports(rs.option.enable_auto_exposure):
                 color_sensor.set_option(rs.option.enable_auto_exposure, 0)
+        except Exception as ex:
+            logger.warning("Could not disable color auto-exposure: %s", ex)
 
-            # Set hardware shutter duration in microseconds
+        # 2. Set hardware shutter exposure (converting µs -> 100 µs units when needed)
+        try:
             if color_sensor.supports(rs.option.exposure):
-                color_sensor.set_option(rs.option.exposure, float(self.exposure))
+                req_exp = float(self.exposure)
+                target_exp = req_exp
+                if hasattr(color_sensor, "get_option_range"):
+                    opt_range = color_sensor.get_option_range(rs.option.exposure)
+                    if req_exp > float(opt_range.max):
+                        converted = req_exp / REALSENSE_RGB_EXPOSURE_UNIT_US
+                        target_exp = float(np.clip(converted, float(opt_range.min), float(opt_range.max)))
+                        logger.info(
+                            "Converted RGB exposure %.0f µs -> %.0f (sensor range %.0f..%.0f in 100 µs units)",
+                            req_exp, target_exp, float(opt_range.min), float(opt_range.max),
+                        )
+                    else:
+                        target_exp = float(np.clip(req_exp, float(opt_range.min), float(opt_range.max)))
+                color_sensor.set_option(rs.option.exposure, target_exp)
+        except Exception as ex:
+            logger.warning("Could not set color exposure (%s): %s", self.exposure, ex)
 
-            # Set analog sensor gain
+        # 3. Set analog sensor gain
+        try:
             if color_sensor.supports(rs.option.gain):
-                color_sensor.set_option(rs.option.gain, float(self.gain))
+                target_gain = float(self.gain)
+                if hasattr(color_sensor, "get_option_range"):
+                    gain_range = color_sensor.get_option_range(rs.option.gain)
+                    target_gain = float(np.clip(target_gain, float(gain_range.min), float(gain_range.max)))
+                color_sensor.set_option(rs.option.gain, target_gain)
+        except Exception as ex:
+            logger.warning("Could not set color gain (%s): %s", self.gain, ex)
 
-            # Auto White Balance
+        # 4. Enable Auto White Balance
+        try:
             if color_sensor.supports(rs.option.enable_auto_white_balance):
                 color_sensor.set_option(rs.option.enable_auto_white_balance, 1)
-
-            logger.info("RealSense color sensor locked to manual mode: exposure=%s μs, gain=%s",
-                        self.exposure, self.gain)
         except Exception as ex:
-            logger.debug("Could not configure color sensor options: %s", ex)
+            logger.warning("Could not enable color auto white balance: %s", ex)
+
+        # 5. Read back applied hardware values for telemetry
+        try:
+            rb_ae = (
+                color_sensor.get_option(rs.option.enable_auto_exposure)
+                if color_sensor.supports(rs.option.enable_auto_exposure)
+                else None
+            )
+            rb_exp = (
+                color_sensor.get_option(rs.option.exposure)
+                if color_sensor.supports(rs.option.exposure)
+                else None
+            )
+            rb_gain = (
+                color_sensor.get_option(rs.option.gain)
+                if color_sensor.supports(rs.option.gain)
+                else None
+            )
+            rb_awb = (
+                color_sensor.get_option(rs.option.enable_auto_white_balance)
+                if color_sensor.supports(rs.option.enable_auto_white_balance)
+                else None
+            )
+            logger.info(
+                "RealSense color sensor configured: auto_exposure=%s, exposure=%s, gain=%s, awb=%s",
+                rb_ae, rb_exp, rb_gain, rb_awb,
+            )
+        except Exception as ex:
+            logger.debug("Could not read back color sensor options: %s", ex)
 
     def get_frame(self) -> Tuple[np.ndarray, Optional[np.ndarray], CameraIntrinsics]:
         """
@@ -364,15 +443,19 @@ class RealSenseStream:
     def capture_snapshot(
         self,
         warmup_frames: int = DEFAULT_WARMUP_FRAMES,
+        depth_frames: int = DEFAULT_DEPTH_MEDIAN_FRAMES,
     ) -> Tuple[np.ndarray, Optional[np.ndarray], CameraIntrinsics]:
         """
         Executes on-demand 'snap-and-stop' frame acquisition:
-        Starts the pipeline, clears initial FIFO buffer (default: 2 frames / ~0.06s),
-        retrieves a single aligned (RGB, depth, intrinsics) tuple, and immediately stops
-        the pipeline to reduce CPU, USB bandwidth, and thermal load on the Raspberry Pi.
+        Starts the pipeline, discards initial warmup frames so stereo IR auto-exposure
+        and projector stabilize, optionally computes a per-pixel temporal median over
+        multiple stationary depth frames to suppress single-frame holes/jitter, and
+        immediately stops the pipeline to reduce CPU, USB bandwidth, and thermal load.
 
         Args:
-            warmup_frames: Number of initial buffer frames to skip (default: 2).
+            warmup_frames: Initial framesets to discard after pipeline start (default: 20).
+            depth_frames: Stationary depth frames to combine via per-pixel median on the
+                physical RealSense backend (default: 5; values <= 1 capture a single frame).
 
         Returns:
             Tuple of (color_image, depth_image_m, intrinsics).
@@ -381,13 +464,44 @@ class RealSenseStream:
             if not self._is_running:
                 self.start()
 
-            # Discard initial frames to flush FIFO buffer
+            # Discard initial frames so stereo IR auto-exposure converges
             if self.active_backend == "realsense" and self.pipeline:
                 for _ in range(max(0, warmup_frames)):
                     try:
                         self.pipeline.wait_for_frames(timeout_ms=2000)
                     except Exception as e:
                         logger.debug("Warmup frame skip: %s", e)
+
+                # Temporal per-pixel depth median across stationary frames
+                n_depth = max(1, int(depth_frames))
+                if self.enable_depth and n_depth > 1:
+                    color_img = None
+                    intrinsics = self.intrinsics
+                    depth_stack = []
+                    for _ in range(n_depth):
+                        c_img, d_img, intr = self.get_frame()
+                        color_img = c_img
+                        intrinsics = intr
+                        if d_img is not None:
+                            depth_stack.append(d_img.astype(np.float32, copy=False))
+
+                    if color_img is None or intrinsics is None:
+                        raise RuntimeError("Failed to acquire frames during multi-frame snapshot.")
+
+                    if not depth_stack:
+                        return color_img, None, intrinsics
+                    if len(depth_stack) == 1:
+                        return color_img, depth_stack[0], intrinsics
+
+                    # Ignore invalid (<= 0 or NaN) samples when computing per-pixel median
+                    stacked = np.stack(depth_stack, axis=0)
+                    valid = np.isfinite(stacked) & (stacked > 0.0)
+                    masked = np.where(valid, stacked, np.nan)
+                    any_valid = np.any(valid, axis=0)
+                    median_depth = np.zeros(stacked.shape[1:], dtype=np.float32)
+                    if np.any(any_valid):
+                        median_depth[any_valid] = np.nanmedian(masked[:, any_valid], axis=0).astype(np.float32)
+                    return color_img, median_depth, intrinsics
 
             return self.get_frame()
         finally:

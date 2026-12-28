@@ -66,7 +66,7 @@ class ActuatorService:
         elif topic is not None:
             self.topics = (topic,)
         else:
-            self.topics = ("TOOL_HANDLING", "EMERGENCY")
+            self.topics = ("TOOL_HANDLING", "CAMERA_LIGHT", "EMERGENCY")
         self.topic = self.topics[0] if self.topics else "TOOL_HANDLING"
 
         self._owns_context = context is None

@@ -1,7 +1,7 @@
 <mujoco model="ur10e_rg2_workcell">
   <compiler angle="radian" autolimits="true"/>
 
-  <option timestep="0.002" integrator="implicitfast">
+  <option timestep="0.002" integrator="implicitfast" impratio="10" noslip_iterations="5">
     <flag contact="enable"/>
   </option>
 
@@ -46,12 +46,12 @@
       <joint damping="0.5" armature="0.01" axis="0 0 1"/>
     </default>
     <default class="rg2_col">
-      <geom group="3" contype="1" conaffinity="1" friction="1.8 0.05 0.001" solref="0.004 1" solimp="0.95 0.99 0.001"/>
+      <geom group="3" contype="1" conaffinity="1" condim="4" friction="2.5 0.08 0.05" solref="0.002 1" solimp="0.95 0.99 0.001"/>
     </default>
 
     <!-- Surgical Tools Defaults -->
     <default class="tool">
-      <geom friction="1.8 0.02 0.001" solref="0.005 1" solimp="0.9 0.95 0.001"/>
+      <geom condim="4" friction="2.5 0.08 0.05" solref="0.002 1" solimp="0.9 0.95 0.001"/>
     </default>
   </default>
 
@@ -158,9 +158,9 @@
       <freejoint name="scissors_joint"/>
       <geom name="scissors_blades_vis" type="mesh" mesh="surgical_scissors_blades_mesh" material="scissors_steel" contype="0" conaffinity="0" group="2"/>
       <geom name="scissors_handles_vis" type="mesh" mesh="surgical_scissors_handles_mesh" material="scissors_handle_mat" contype="0" conaffinity="0" group="2"/>
-      <geom class="tool" name="scissors_shank" type="cylinder" size="0.007 0.008" pos="0 0 0" quat="0.7071 0.7071 0 0" group="3" material="scissors_steel" mass="0.05"/>
+      <geom class="tool" name="scissors_shank" type="cylinder" size="0.007 0.025" pos="0 -0.020 0" quat="0.7071 0.7071 0 0" group="3" material="scissors_steel" mass="0.05"/>
       <geom class="tool" name="scissors_blade_col" type="box" size="0.004 0.040 0.004" pos="0 0.045 0" group="3" material="scissors_steel" mass="0.03"/>
-      <geom class="tool" name="scissors_handle_col" type="box" size="0.025 0.035 0.005" pos="0 -0.045 0" group="3" material="scissors_handle_mat" mass="0.03"/>
+      <geom class="tool" name="scissors_handle_col" type="box" size="0.025 0.018 0.005" pos="0 -0.060 0" group="3" material="scissors_handle_mat" mass="0.03"/>
     </body>
 
     <!-- Scalpel resting alongside in tray (parallel with lateral clearance, resting at Z = +0.0151 m) -->
@@ -168,7 +168,7 @@
       <freejoint name="scalpel_joint"/>
       <!-- Authentic NVIDIA SimReady Scalpel Mesh (from dataset nvidia/simready-assets) -->
       <geom name="scalpel_vis" type="mesh" mesh="surgical_scalpel_mesh" material="steel_mat" quat="0.7071 0 0 -0.7071" contype="0" conaffinity="0" group="2"/>
-      <geom class="tool" name="scalpel_handle" type="box" size="0.0055 0.045 0.0015" pos="0 -0.025 0.0015" material="steel_mat" mass="0.04"/>
+      <geom class="tool" name="scalpel_handle" type="box" size="0.0072 0.045 0.0015" pos="0 -0.025 0.0015" material="steel_mat" mass="0.04"/>
       <geom class="tool" name="scalpel_blade" type="box" size="0.0025 0.025 0.0010" pos="0 0.045 0.0015" material="steel_mat" mass="0.01"/>
     </body>
 
@@ -286,7 +286,8 @@
                         <inertial mass="0.08" pos="0.025 -0.01 0" diaginertia="0.000006 0.000025 0.000026"/>
                         <joint name="l_finger_2_joint" range="-0.9 0.45"/>
                         <geom type="mesh" mesh="l_finger_vis" material="rg2_aluminum"/>
-                        <geom name="l_finger_col" class="rg2_col" type="mesh" mesh="l_finger_col"/>
+                        <geom name="l_finger_knuckle_col" class="rg2_col" type="box" size="0.00995 0.0094 0.010" pos="0.00505 -0.0044 -0.010"/>
+                        <geom name="l_finger_col" class="rg2_col" type="box" size="0.01885 0.00575 0.010" pos="0.03385 -0.01325 -0.010"/>
                       </body>
                     </body>
 
@@ -309,7 +310,8 @@
                         <inertial mass="0.08" pos="0.025 0.01 0" diaginertia="0.000006 0.000025 0.000026"/>
                         <joint name="r_finger_2_joint" range="-0.45 0.9"/>
                         <geom type="mesh" mesh="r_finger_vis" material="rg2_aluminum"/>
-                        <geom name="r_finger_col" class="rg2_col" type="mesh" mesh="r_finger_col"/>
+                        <geom name="r_finger_knuckle_col" class="rg2_col" type="box" size="0.00995 0.0094 0.010" pos="0.00505 0.0044 -0.010"/>
+                        <geom name="r_finger_col" class="rg2_col" type="box" size="0.01885 0.00575 0.010" pos="0.03385 0.01325 -0.010"/>
                       </body>
                     </body>
 
@@ -321,8 +323,8 @@
                       <geom name="r_truss_col" class="rg2_col" type="mesh" mesh="r_truss_col"/>
                     </body>
 
-                      <!-- Gripper TCP Site calibrated at RG-2 fingertips -->
-                      <site name="rg2_tcp" pos="0.20 -0.00195 0.00451" quat="0.499596 -0.499753 0.498662 -0.501983" size="0.004" rgba="1 0.2 0.2 0.8" group="4"/>
+                      <!-- Gripper TCP Site calibrated at RG-2 fingertips (matches visual & pad box tip x=0.2131) -->
+                      <site name="rg2_tcp" pos="0.2131 -0.00195 0.00451" quat="0.499596 -0.499753 0.498662 -0.501983" size="0.004" rgba="1 0.2 0.2 0.8" group="4"/>
                     </body>
                   </body>
                   <!-- End of RG-2 Gripper Assembly -->
@@ -364,12 +366,6 @@
     <exclude body1="r_moment_arm_link" body2="r_truss_arm_link"/>
     <exclude body1="r_moment_arm_link" body2="r_finger_link"/>
     <exclude body1="r_finger_link" body2="r_truss_arm_link"/>
-    <exclude body1="l_finger_link" body2="instrument_trolley"/>
-    <exclude body1="r_finger_link" body2="instrument_trolley"/>
-    <exclude body1="l_moment_arm_link" body2="instrument_trolley"/>
-    <exclude body1="r_moment_arm_link" body2="instrument_trolley"/>
-    <exclude body1="l_truss_arm_link" body2="instrument_trolley"/>
-    <exclude body1="r_truss_arm_link" body2="instrument_trolley"/>
   </contact>
 
   <actuator>

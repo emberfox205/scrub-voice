@@ -34,7 +34,7 @@ class RobotState(str, Enum):
 class OperationalMode(str, Enum):
     """Functional operational modes for the multi-role UR10e arm."""
     TOOL_HANDLING = "TOOL_HANDLING"  # Active: Tray retrieval, RG-2 gripper, handover
-    CAMERA_LIGHT = "CAMERA_LIGHT"    # Deferred: Endoscope wand holder, Cartesian jogging
+    CAMERA_LIGHT = "CAMERA_LIGHT"    # Active: Overhead camera positioning, Cartesian jogging & tilt
 
 
 class ActuatorContext:
@@ -163,8 +163,17 @@ class ActuatorContext:
                 return False, "Robot in EMERGENCY state: safety interlock engaged. Execute park_arm to reset."
 
             # 3. Operational Mode Safety Gate
-            if self.mode != OperationalMode.TOOL_HANDLING and intent in ("pick_tool", "park_arm"):
+            if self.mode != OperationalMode.TOOL_HANDLING and intent == "pick_tool":
                 return False, f"Robot is in {self.mode.value} mode; cannot execute {intent} without switching modes."
+
+            if intent == "reset_camera" and self.held_tool is not None:
+                return False, (
+                    f"Cannot execute reset_camera while holding '{self.held_tool}'. "
+                    "Park arm first."
+                )
+
+            if self.mode != OperationalMode.CAMERA_LIGHT and intent in ("move_camera", "tilt_camera"):
+                return False, f"Robot is in {self.mode.value} mode; execute reset_camera or switch to CAMERA_LIGHT first."
 
             # 4. Busy Check
             if self.state == RobotState.BUSY:

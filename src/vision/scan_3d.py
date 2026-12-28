@@ -268,14 +268,14 @@ def main() -> None:
         "--output",
         "-o",
         type=str,
-        default="scan_3d.ply",
-        help="Path for output .ply point cloud file (default: scan_3d.ply).",
+        default=None,
+        help="Path for output .ply point cloud file (default: data/vision/scan_3d.ply).",
     )
     parser.add_argument(
         "--min-z",
         type=float,
-        default=0.4,
-        help="Minimum distance cutoff in meters (default: 0.4m, D415 minimum range is ~0.5m).",
+        default=0.3,
+        help="Minimum distance cutoff in meters (default: 0.3m).",
     )
     parser.add_argument(
         "--max-z",

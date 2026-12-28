@@ -631,6 +631,9 @@ def main() -> None:
                         help="Reset target directory before ingesting (only with --merge-zip)")
     args = parser.parse_args()
 
+    if args.reset and not args.merge_zip:
+        parser.error("--reset can only be used with --merge-zip")
+
     if args.reset and args.target.exists():
         # Relocate any zip stored inside target before resetting
         for zp in list(args.target.glob("*.zip")):

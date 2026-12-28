@@ -7,7 +7,7 @@
       <joint damping="0.5" armature="0.01" axis="0 0 1"/>
     </default>
     <default class="rg2_col">
-      <geom group="3" contype="1" conaffinity="1" friction="1.8 0.05 0.001" solref="0.004 1" solimp="0.95 0.99 0.001"/>
+      <geom group="3" contype="1" conaffinity="1" condim="4" friction="2.5 0.08 0.05" solref="0.002 1" solimp="0.95 0.99 0.001"/>
     </default>
   </default>
 
@@ -49,7 +49,8 @@
           <inertial mass="0.08" pos="0.025 -0.01 0" diaginertia="0.000006 0.000025 0.000026"/>
           <joint name="l_finger_2_joint" range="-0.9 0.45"/>
           <geom type="mesh" mesh="l_finger_vis" material="rg2_aluminum"/>
-          <geom name="l_finger_col" class="rg2_col" type="mesh" mesh="l_finger_col"/>
+          <geom name="l_finger_knuckle_col" class="rg2_col" type="box" size="0.00995 0.0094 0.010" pos="0.00505 -0.0044 -0.010"/>
+          <geom name="l_finger_col" class="rg2_col" type="box" size="0.01885 0.00575 0.010" pos="0.03385 -0.01325 -0.010"/>
         </body>
       </body>
 
@@ -73,7 +74,8 @@
           <inertial mass="0.08" pos="0.025 0.01 0" diaginertia="0.000006 0.000025 0.000026"/>
           <joint name="r_finger_2_joint" range="-0.45 0.9"/>
           <geom type="mesh" mesh="r_finger_vis" material="rg2_aluminum"/>
-          <geom name="r_finger_col" class="rg2_col" type="mesh" mesh="r_finger_col"/>
+          <geom name="r_finger_knuckle_col" class="rg2_col" type="box" size="0.00995 0.0094 0.010" pos="0.00505 0.0044 -0.010"/>
+          <geom name="r_finger_col" class="rg2_col" type="box" size="0.01885 0.00575 0.010" pos="0.03385 0.01325 -0.010"/>
         </body>
       </body>
 
@@ -85,8 +87,8 @@
         <geom name="r_truss_col" class="rg2_col" type="mesh" mesh="r_truss_col"/>
       </body>
 
-      <!-- TCP Site calibrated at RG-2 fingertips -->
-      <site name="rg2_tcp" pos="0.20 -0.00195 0.00451" quat="0.499596 -0.499753 0.498662 -0.501983" size="0.004" rgba="1 0 0 0.8"/>
+      <!-- TCP Site calibrated at RG-2 fingertips (matches visual & pad box tip x=0.2131) -->
+      <site name="rg2_tcp" pos="0.2131 -0.00195 0.00451" quat="0.499596 -0.499753 0.498662 -0.501983" size="0.004" rgba="1 0 0 0.8"/>
     </body>
   </worldbody>
 

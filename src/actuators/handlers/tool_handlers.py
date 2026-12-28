@@ -3,7 +3,7 @@
 Tool Handling Intent Pre-Processors for Scrub-Voice Actuators.
 
 Validates canonical tool slots, manages RobotState transitions (BUSY -> IDLE/FAULT),
-and delegates motion sequences to src.actuators.pipeline.
+and delegates motion sequences to src.actuators.control.
 """
 
 from __future__ import annotations
@@ -11,8 +11,10 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict
 
-from src.actuators.context import ActuatorContext, RobotState
-from src.actuators.pipeline import ToolRetrievalPipeline, make_actuator_result, park_arm
+from src.actuators.context import ActuatorContext, OperationalMode, RobotState
+from src.actuators.control.arm_actions import park_arm
+from src.actuators.control.motion_primitives import make_actuator_result
+from src.actuators.control.tool_retrieval import ToolRetrievalPipeline
 
 logger = logging.getLogger("actuators.handlers.tool")
 
@@ -138,6 +140,7 @@ def handle_park_arm(context: ActuatorContext, command: Dict[str, Any]) -> Dict[s
 
         if res.success:
             context.held_tool = None
+            context.mode = OperationalMode.TOOL_HANDLING
             context.transition_to(RobotState.IDLE)
             logger.info("Successfully parked arm at home pose; state restored to IDLE")
             return make_actuator_result(

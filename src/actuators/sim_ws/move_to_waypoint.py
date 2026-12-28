@@ -82,7 +82,12 @@ def main():
     parser.add_argument("--offset-z", type=float, default=0.0, help="Cartesian Z offset in meters (using poseTrans)")
     parser.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt")
     parser.add_argument("--sim", action="store_true", help="Execute motion in MuJoCo physics simulation")
-    parser.add_argument("--headless", action="store_true", help="Run simulation in headless mode without 3D GUI window")
+    parser.add_argument(
+        "--headless",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Run simulation in headless mode without 3D GUI window (default: auto-detect display)",
+    )
     args = parser.parse_args()
 
     waypoints = load_waypoints(WAYPOINTS_FILE)
@@ -116,7 +121,7 @@ def main():
     print(f"Connecting to UR RTDE at {robot_ip}...")
     try:
         rtde_c, rtde_r = get_robot_interfaces(
-            robot_ip=args.robot_ip,
+            robot_ip=None if args.sim else robot_ip,
             sim=args.sim,
             headless=args.headless if args.sim else None,
         )

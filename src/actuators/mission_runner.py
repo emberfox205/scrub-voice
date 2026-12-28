@@ -17,14 +17,11 @@ Orchestrates the complete surgical retrieval workflow:
 from __future__ import annotations
 
 import argparse
-import json
 import logging
-import math
 import sys
 import time
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Optional
 
 # Dynamic root resolution
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -32,20 +29,25 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from src.actuators.context import ActuatorContext
-from src.actuators.pipeline import (
+from src.actuators.control.motion_primitives import (
+    DEFAULT_JOINT_SPEED_RAD_S,
     DEFAULT_TOOL_GRASP_FORCES,
-    DEFAULT_TOOL_NOMINAL_SHANK_WIDTH_MM,
+    DEFAULT_TOUCH_SPEED_M_S,
     MissionResult,
+    compute_micro_lift_height_m,
+    compute_rg2_fingertip_offset_m,
+)
+from src.actuators.control.tool_retrieval import (
+    DEFAULT_HANDOVER_TIMEOUT_S,
+    DEFAULT_TOOL_NOMINAL_SHANK_WIDTH_MM,
     ToolRetrievalPipeline,
     acquire_and_estimate_grasp,
-    compute_rg2_fingertip_offset_m,
     monitor_handover_release,
 )
 from src.vision.detector import DetectionResult
 from src.vision.grasp_estimator import GraspEstimate, GraspEstimator
 from src.vision.realsense_stream import RealSenseStream
 
-DEFAULT_WAYPOINTS_PATH = Path(__file__).resolve().parent / "waypoints.json"
 DEFAULT_EXTRINSICS_PATH = Path(__file__).resolve().parent / "camera_extrinsics.json"
 
 logging.basicConfig(
@@ -53,209 +55,6 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] [MissionRunner] %(message)s",
 )
 logger = logging.getLogger("actuators.mission_runner")
-
-# Recommended surgical tool clamping force limits in Newtons (OnRobot RG-2: 3-40 N)
-DEFAULT_TOOL_GRASP_FORCES: Dict[str, float] = {
-    "scalpel": 12.0,
-    "knife": 12.0,
-    "forceps": 15.0,
-    "tweezer": 15.0,
-    "tweezers": 15.0,
-    "pickup": 15.0,
-    "scissors": 20.0,
-    "hemostat": 20.0,
-    "clamp": 20.0,
-}
-
-# Nominal surgical tool clamped shank / handle thickness in mm (for micro-lift re-extension calculation)
-DEFAULT_TOOL_NOMINAL_SHANK_WIDTH_MM: Dict[str, float] = {
-    "scalpel": 5.0,
-    "knife": 5.0,
-    "forceps": 8.0,
-    "tweezer": 8.0,
-    "tweezers": 8.0,
-    "pickup": 8.0,
-    "scissors": 14.0,
-    "hemostat": 14.0,
-    "clamp": 14.0,
-}
-
-
-def compute_rg2_fingertip_offset_m(width_mm: float) -> float:
-    """
-    Computes the vertical retraction offset (in meters) of the OnRobot RG-2 fingertips
-    toward the wrist caused by its parallel four-bar linkage arc as the opening width increases.
-
-    At width=0 mm (closed), fingers are at maximum downward extension (offset = 0.0 m).
-    As width increases, fingers travel along a circular arc, shortening tool Z.
-    Fitted polynomial: dz(w) = 0.002652 * w^2 + 0.027301 * w (in mm).
-    """
-    w = max(0.0, float(width_mm))
-    dz_mm = 0.002652 * (w ** 2) + 0.027301 * w
-    return dz_mm / 1000.0
-
-
-@dataclass
-class MissionResult:
-    """Summary of the executed retrieval and handover mission."""
-    success: bool
-    target: str
-    phase: str
-    message: str
-    grasp_estimate: Optional[GraspEstimate] = None
-    grip_detected: bool = False
-    handover_released: bool = False
-    elapsed_time_s: float = 0.0
-
-
-def load_waypoints(waypoints_path: Optional[Path] = None, sim: bool = False) -> Dict[str, Any]:
-    """Loads and validates calibrated waypoint definitions from JSON."""
-    path = Path(waypoints_path or DEFAULT_WAYPOINTS_PATH)
-    if not path.exists():
-        raise FileNotFoundError(f"Waypoints configuration not found at {path}")
-
-    with open(path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-
-    required_keys = ["home_pose", "tray_pose", "handover_pose"]
-    for k in required_keys:
-        if k not in data or "joints_rad" not in data[k]:
-            raise ValueError(f"Malformed waypoints file {path}: missing required waypoint '{k}'")
-
-    return data
-
-
-def acquire_and_estimate_grasp(
-    source: str = "realsense",
-    target: str = "scissors",
-    conf: float = 0.35,
-    model: Optional[str] = None,
-    sim: bool = False,
-    extrinsics_path: Optional[Path] = None,
-    fps: int = 15,
-    exposure: int = 66000,
-    gain: int = 32,
-    camera_base_tcp: Optional[List[float]] = None,
-) -> GraspEstimate:
-    """
-    Captures an on-demand snapshot via RealSenseStream and computes the 3D grasp pose.
-    """
-    eff_source = source
-    if sim and (not source or source.lower() in ("realsense", "auto")):
-        eff_source = "sim"
-
-    logger.info("Acquiring on-demand vision snapshot (source: %s)...", eff_source)
-    stream = RealSenseStream(
-        source=eff_source,
-        fps=fps,
-        exposure=exposure,
-        gain=gain,
-    )
-    color_img, depth_img_m, intrinsics = stream.capture_snapshot()
-    logger.info("Snapshot acquired (%dx%d, depth: %s). Stream stopped.",
-                intrinsics.width, intrinsics.height, depth_img_m is not None)
-
-    estimator = GraspEstimator(
-        extrinsics_path=extrinsics_path,
-        camera_base_tcp=camera_base_tcp,
-    )
-
-    detections: List[DetectionResult] = []
-    try:
-        from src.vision.detector import ToolDetector
-        detector = ToolDetector(
-            model_name=model,
-            conf_threshold=conf,
-            allow_fallback=True,
-            use_sim_detector=(eff_source.lower() == "sim" and model is None),
-        )
-        detections = detector.detect(color_img, target_classes=[target])
-    except Exception as e:
-        logger.warning("ToolDetector inference error: %s", e)
-
-    if not detections:
-        raise RuntimeError(f"Target object '{target}' not detected in camera snapshot.")
-
-    best_det = detections[0]
-    logger.info("Identified '%s' (conf: %.2f, bbox: %s)", best_det.label, best_det.confidence, best_det.bbox)
-
-    estimate = estimator.estimate(
-        best_det,
-        intrinsics,
-        depth_img_m,
-        camera_base_tcp=camera_base_tcp,
-    )
-    if estimate is None:
-        raise RuntimeError(f"Failed to calculate valid grasp pose for '{target}'")
-
-    logger.info("Grasp Estimate: Approach=%s | Pick=%s | Gripper θ=%.1f° | RG-2 Opening=%.1f mm",
-                estimate.robot_approach_pose[:3],
-                estimate.robot_pick_pose[:3],
-                estimate.yaw_deg,
-                estimate.gripper_open_width_mm)
-    return estimate
-
-
-def monitor_handover_release(
-    rtde_c: Any,
-    rtde_r: Any,
-    gripper: Any,
-    force_threshold_n: float = 10.0,
-    timeout_s: float = 60.0,
-    poll_rate_hz: float = 500.0,
-    sim_auto_pull: bool = False,
-    sim_pull_delay_s: float = 2.0,
-) -> bool:
-    """
-    Stabilizes at handover_pose, tares the wrist F/T sensor baseline, and monitors
-    for surgeon pull force (F_pull >= force_threshold_n) at high frequency.
-    """
-    logger.info("Stabilizing arm at handover pose (0.2s)...")
-    time.sleep(0.2)
-
-    logger.info("Zeroing wrist F/T sensor via rtde_c.zeroFtSensor()...")
-    rtde_c.zeroFtSensor()
-
-    logger.info("Monitoring TCP pull force (threshold: %.1f N, timeout: %.1fs)...",
-                force_threshold_n, timeout_s)
-
-    start_t = time.time()
-    poll_interval = 1.0 / max(10.0, poll_rate_hz)
-    pull_injected = False
-
-    while time.time() - start_t < timeout_s:
-        # Automated simulated surgeon pull
-        if sim_auto_pull and not pull_injected and (time.time() - start_t >= sim_pull_delay_s):
-            logger.info("Triggering simulated surgeon pull (%.1f N >= %.1f N)...",
-                        force_threshold_n + 2.5, force_threshold_n)
-            pull_injected = True
-            is_sim_shim = type(rtde_r).__name__ == "SimRTDEReceiveInterface"
-            if is_sim_shim and hasattr(rtde_r, "_sim") and hasattr(rtde_r._sim, "_simulated_tcp_force"):
-                rtde_r._sim._simulated_tcp_force = [0.0, 0.0, force_threshold_n + 2.5, 0.0, 0.0, 0.0]
-            elif is_sim_shim and hasattr(rtde_r, "set_simulated_tcp_force"):
-                rtde_r.set_simulated_tcp_force([0.0, 0.0, force_threshold_n + 2.5, 0.0, 0.0, 0.0])
-            else:
-                gripper.open(force_n=20.0)
-                time.sleep(0.5)
-                return True
-
-        # Query live 6-axis F/T sensor from UR10e wrist flange
-        forces = rtde_r.getActualTCPForce()
-        if forces and len(forces) >= 3:
-            fx, fy, fz = float(forces[0]), float(forces[1]), float(forces[2])
-            f_pull = math.sqrt(fx * fx + fy * fy + fz * fz)
-
-            if f_pull >= force_threshold_n:
-                logger.info("Surgeon pull detected! Force: %.2f N (Fx=%.2f, Fy=%.2f, Fz=%.2f)",
-                            f_pull, fx, fy, fz)
-                gripper.open(force_n=20.0)
-                time.sleep(0.5)
-                return True
-
-        time.sleep(poll_interval)
-
-    logger.warning("Handover safety timeout reached (%.1fs) without surgeon pull.", timeout_s)
-    return False
 
 
 def run_mission(
@@ -265,21 +64,21 @@ def run_mission(
     robot_ip: Optional[str] = None,
     gripper_ip: Optional[str] = None,
     source: str = "realsense",
-    speed: float = 0.2,
+    speed: float = DEFAULT_JOINT_SPEED_RAD_S,
     force_threshold: float = 10.0,
-    handover_timeout: float = 60.0,
-    sim_auto_pull: bool = False,
+    handover_timeout: Optional[float] = DEFAULT_HANDOVER_TIMEOUT_S,
+    sim_auto_pull: Optional[bool] = None,
     sim_pull_delay: float = 2.0,
     conf: float = 0.35,
     model: Optional[str] = None,
     fps: int = 15,
-    exposure: int = 66000,
+    exposure: int = 16600,
     gain: int = 32,
     waypoints_path: Optional[Path] = None,
     extrinsics_path: Optional[Path] = None,
-    touch_force: float = 2.0,
-    touch_speed: float = 0.010,
-    lift_mm: float = 1.2,
+    touch_force: float = 5.0,
+    touch_speed: float = DEFAULT_TOUCH_SPEED_M_S,
+    lift_mm: float = -1.0,
     grasp_force: Optional[float] = None,
     offset_x_mm: float = 0.0,
     offset_y_mm: float = 0.0,
@@ -328,14 +127,24 @@ def main():
     )
     parser.add_argument("--target", type=str, default="scissors", help="Target tool label (default: scissors)")
     parser.add_argument("--sim", action="store_true", help="Run against MuJoCo physics simulation")
-    parser.add_argument("--headless", action="store_true", help="Run simulation in headless mode (no 3D GUI)")
+    parser.add_argument(
+        "--headless",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Run simulation in headless mode (default: auto-detect display)",
+    )
     parser.add_argument("--robot-ip", type=str, default=None, help="UR10e robot IP address (default: 192.168.1.105)")
     parser.add_argument("--gripper-ip", type=str, default=None, help="OnRobot Compute Box IP (default: 192.168.1.101)")
     parser.add_argument(
         "--source", type=str, default="realsense",
         help="Camera source ('realsense', 'auto', or image file path)",
     )
-    parser.add_argument("--speed", type=float, default=0.2, help="Joint motion speed multiplier (default: 0.2 rad/s)")
+    parser.add_argument(
+        "--speed",
+        type=float,
+        default=DEFAULT_JOINT_SPEED_RAD_S,
+        help=f"Joint motion speed in rad/s (default: {DEFAULT_JOINT_SPEED_RAD_S:.2f} rad/s)",
+    )
     parser.add_argument(
         "--surface", type=str, choices=["padded", "table"], default="padded",
         help="Target workspace surface reference (default: 'padded')",
@@ -345,14 +154,19 @@ def main():
         help="Fine-tuning vertical offset in mm for varying foam pad stacks (default: 0.0 mm)",
     )
     parser.add_argument(
-        "--force-threshold", type=float, default=5.0,
-        help="Surgeon pull trigger force threshold in Newtons (default: 5.0 N)",
+        "--force-threshold", type=float, default=10.0,
+        help="Surgeon pull trigger force threshold in Newtons (default: 10.0 N)",
     )
     parser.add_argument(
-        "--handover-timeout", type=float, default=60.0,
-        help="Max seconds to wait for surgeon pull (default: 60.0s)",
+        "--handover-timeout", type=float, default=DEFAULT_HANDOVER_TIMEOUT_S,
+        help=f"Max seconds to wait for surgeon pull (default: {DEFAULT_HANDOVER_TIMEOUT_S:.1f}s)",
     )
-    parser.add_argument("--sim-auto-pull", action="store_true", help="Trigger automated surgeon pull in simulation")
+    parser.add_argument(
+        "--sim-auto-pull",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Trigger automated surgeon pull in simulation (default: enabled in --sim, disabled on hardware)",
+    )
     parser.add_argument(
         "--sim-pull-delay", type=float, default=2.0,
         help="Seconds before triggering simulated pull (default: 2.0s)",
@@ -360,19 +174,24 @@ def main():
     parser.add_argument("--conf", type=float, default=0.35, help="Detection confidence threshold (default: 0.35)")
     parser.add_argument("--model", type=str, default=None, help="Optional model checkpoint path")
     parser.add_argument("--fps", type=int, default=15, help="Camera stream framerate (default: 15)")
-    parser.add_argument("--exposure", type=int, default=66000, help="Manual exposure in microseconds (default: 66000)")
+    parser.add_argument("--exposure", type=int, default=16600, help="Manual exposure in microseconds (default: 16600)")
     parser.add_argument("--gain", type=int, default=32, help="Sensor hardware gain (default: 32)")
     parser.add_argument(
-        "--touch-force", type=float, default=2.0,
-        help="Contact force threshold in N to detect surface touch during plunge (default: 2.0 N)",
+        "--touch-force", type=float, default=5.0,
+        help="Contact force threshold in N to detect surface touch during plunge (default: 5.0 N)",
     )
     parser.add_argument(
-        "--touch-speed", type=float, default=0.010,
-        help="Creep speed in m/s for second stage guarded descent to touch (default: 0.010 m/s = 1.0 cm/s)",
+        "--touch-speed",
+        type=float,
+        default=DEFAULT_TOUCH_SPEED_M_S,
+        help=(
+            f"Creep speed in m/s for second stage guarded descent to touch "
+            f"(default: {DEFAULT_TOUCH_SPEED_M_S:.3f} m/s = {DEFAULT_TOUCH_SPEED_M_S * 100:.1f} cm/s)"
+        ),
     )
     parser.add_argument(
-        "--lift-mm", type=float, default=1.2,
-        help="Micro-lift distance in mm above contact before grasping (default: 1.2 mm)",
+        "--lift-mm", type=float, default=-1.0,
+        help="Micro-lift distance in mm above contact before grasping (default: -1.0 mm)",
     )
     parser.add_argument(
         "--grasp-force", type=float, default=None,
@@ -434,13 +253,13 @@ def main():
         print(f" Elapsed Time     : {result.elapsed_time_s:.2f} s")
         print("=======================================================\n")
 
-    if args.sim and not args.headless:
-        print("[MuJoCo] Simulation complete. Interactive 3D viewer is active.")
-        print("[MuJoCo] Inspect the scene with mouse controls, then close the viewer window or press Ctrl+C to exit.\n")
+    if args.sim and args.headless is not True:
         try:
             from src.actuators.hal.sim_shims import get_shared_sim
             sim_ctrl = get_shared_sim()
             if sim_ctrl and sim_ctrl.viewer:
+                print("[MuJoCo] Simulation complete. Interactive 3D viewer is active.")
+                print("[MuJoCo] Inspect the scene with mouse controls, then close the viewer window or press Ctrl+C to exit.\n")
                 while sim_ctrl.viewer.is_running():
                     time.sleep(0.1)
                 sim_ctrl.close_viewer()

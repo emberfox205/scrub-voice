@@ -254,6 +254,8 @@ class SimRG2Gripper:
 
     MAX_WIDTH_MM = 110.0
     MIN_WIDTH_MM = 0.0
+    SAFE_CLOSE_WIDTH_MM = 4.0
+    SAFE_CLOSE_FORCE_N = 5.0
     MAX_FORCE_N = 40.0
     MIN_FORCE_N = 3.0
 
@@ -288,6 +290,14 @@ class SimRG2Gripper:
     def close(self, force_n: float = 20.0) -> Dict[str, Any]:
         """Closes gripper fully."""
         return self.move(self.MIN_WIDTH_MM, force_n=force_n)
+
+    def safe_close(
+        self,
+        force_n: float = SAFE_CLOSE_FORCE_N,
+        width_mm: float = SAFE_CLOSE_WIDTH_MM,
+    ) -> Dict[str, Any]:
+        """Gently closes empty gripper to a compact safe gap (default 4.0 mm, 5.0 N)."""
+        return self.move(width_mm, force_n=force_n)
 
     @property
     def is_busy(self) -> bool:

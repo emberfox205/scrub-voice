@@ -12,7 +12,8 @@ import logging
 from typing import Any, Dict
 
 from src.actuators.context import ActuatorContext, RobotState
-from src.actuators.pipeline import clear_emergency, halt_emergency, make_actuator_result
+from src.actuators.control.arm_actions import clear_emergency, halt_emergency
+from src.actuators.control.motion_primitives import make_actuator_result
 
 logger = logging.getLogger("actuators.handlers.emergency")
 
