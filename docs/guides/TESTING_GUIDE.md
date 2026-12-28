@@ -49,7 +49,7 @@ pytest src/asr/test/test_vocab.py -q    # one file
 | Monitor | `test/unit/monitor/test_monitor_handlers.py` (state, slice clamping, interlocks); `test/integration/test_monitor_pipeline.py` (PUB/SUB → MonitorBridge → WebSocket) |
 | Orchestrator | `test/unit/orchestrator/test_orchestrator.py` (topic routing, emergency broadcast, schema gating) |
 | Supervisor | `test/integration/test_supervisor_chaos.py` (`SIGKILL` a worker, recovery within 2 s) |
-| Actuators | `test/unit/actuators/` (handlers, sim shims); `test/integration/test_actuator_service.py`, `test_orchestrator_actuator_integration.py` |
+| Actuators | `test/unit/actuators/` (handlers, sim shims); `test/integration/test_actuator_service.py` |
 | Robot simulation | `test/integration/test_mujoco_sim.py` (UR10e kinematics, RG-2, trajectories; `slow`, partly `gl`) |
 | Vision | `test/unit/vision/test_grasp_mission.py` |
 

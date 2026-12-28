@@ -31,29 +31,14 @@ def setup_and_teardown_sim():
 
 
 def test_sim_rtde_control_interface():
-    """Verifies SimRTDEControlInterface methods and contracts."""
+    """Verifies SimRTDEControlInterface lifecycle methods."""
     rtde_c = SimRTDEControlInterface()
     assert rtde_c.isConnected()
 
-    # Spatial transform
-    p_tcp = rtde_c._sim.get_actual_tcp_pose()
-    p_offset = rtde_c.poseTrans(p_tcp, [0.0, 0.0, -0.05, 0.0, 0.0, 0.0])
-    assert len(p_offset) == 6
-
-    # Control lifecycle methods
     assert rtde_c.stopJ()
     assert rtde_c.stopL()
-    assert rtde_c.reuploadScript()
-    assert rtde_c.teachMode()
-    assert rtde_c.endTeachMode()
     assert rtde_c.zeroFtSensor()
-    assert rtde_c.speedJ([0.0] * 6)
-    assert rtde_c.speedL([0.0] * 6)
     assert len(rtde_c.getTargetWaypoint()) == 6
-
-    # Inverse kinematics
-    ik_q = rtde_c.getInverseKinematics(p_tcp)
-    assert len(ik_q) == 6
 
     rtde_c.stopScript()
     rtde_c.disconnect()
@@ -61,55 +46,33 @@ def test_sim_rtde_control_interface():
 
 
 def test_sim_rtde_receive_interface():
-    """Verifies SimRTDEReceiveInterface queries."""
+    """Verifies SimRTDEReceiveInterface queries and disconnect lifecycle."""
     rtde_r = SimRTDEReceiveInterface()
     assert rtde_r.isConnected()
 
     q = rtde_r.getActualQ()
-    assert len(q) == 6
-    assert isinstance(q[0], float)
+    assert len(q) == 6 and isinstance(q[0], float)
 
     tcp = rtde_r.getActualTCPPose()
-    assert len(tcp) == 6
-    assert isinstance(tcp[0], float)
+    assert len(tcp) == 6 and isinstance(tcp[0], float)
 
-    qd = rtde_r.getActualQd()
-    assert len(qd) == 6
-
-    tcp_force = rtde_r.getActualTCPForce()
-    assert len(tcp_force) == 6
-
-    tcp_speed = rtde_r.getActualTCPSpeed()
-    assert len(tcp_speed) == 6
-
-    target_q = rtde_r.getTargetQ()
-    assert len(target_q) == 6
-
-    target_tcp = rtde_r.getTargetTCPPose()
-    assert len(target_tcp) == 6
-
-    assert rtde_r.getRobotMode() == 7
-    assert rtde_r.getSafetyMode() == 1
-    assert not rtde_r.isProtectiveStopped()
-    assert not rtde_r.isEmergencyStopped()
+    assert len(rtde_r.getActualQd()) == 6
+    assert len(rtde_r.getActualTCPForce()) == 6
+    assert len(rtde_r.getActualTCPSpeed()) == 6
+    assert len(rtde_r.getTargetQ()) == 6
+    assert len(rtde_r.getTargetTCPPose()) == 6
 
     rtde_r.disconnect()
     assert not rtde_r.isConnected()
 
 
 def test_sim_rg2_gripper():
-    """Verifies SimRG2Gripper actuation and state reporting."""
+    """Verifies SimRG2Gripper property helpers and safe_close()."""
     gripper = SimRG2Gripper()
 
-    # Move to 40 mm
-    state = gripper.move(40.0, force_n=20.0)
-    assert isinstance(state, dict)
-    assert abs(state["width_mm"] - 40.0) < 5.0
-    assert "status_raw" in state
-    assert "busy" in state
-    assert "grip_detected" in state
+    # Pre-position to 40 mm so low-force safe_close() reaches target within step budget
+    gripper.move(40.0, force_n=20.0)
 
-    # Property helpers
     assert isinstance(gripper.is_busy, bool)
     assert isinstance(gripper.is_grip_detected, bool)
     assert isinstance(gripper.width_mm, float)

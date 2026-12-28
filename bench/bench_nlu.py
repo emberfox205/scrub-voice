@@ -41,26 +41,8 @@ import numpy as np
 
 from bench.common.registry import BUDGETS, DEFAULT_NLU_EVAL, RepoNLU, TfidfNLU, _try_import
 from bench.common.reporting import _jd, md_table, save_json_report, write_csvs
-from bench.common.stats import paired_test, slots_match, summarize, wilson
+from bench.common.stats import intent_metrics, paired_test, slots_match, summarize
 from bench.common.telemetry import ResourceSampler, get_rss_mb, hw_info
-
-
-def _intent_metrics(rows: List[dict]) -> Dict[str, Any]:
-    n = len(rows)
-    ood = [r for r in rows if r["gt_status"] == "OUT-OF-DOMAIN"]
-    ind = [r for r in rows if r["gt_status"] != "OUT-OF-DOMAIN"]
-    acc = wilson(sum(r["intent_ok"] for r in rows), n)
-    far = wilson(sum(r["pred_status"] == "EXECUTE" for r in ood), len(ood))
-    frr = wilson(sum(r["pred_status"] == "OUT-OF-DOMAIN" for r in ind), len(ind))
-    slot_rows = [r for r in ind if r["slot_ok"] is not None]
-    slot = wilson(sum(r["slot_ok"] for r in slot_rows), len(slot_rows))
-    return {
-        "n": n,
-        "intent_acc": {"p": acc[0], "lo": acc[1], "hi": acc[2]},
-        "ood_false_accept": {"p": far[0], "lo": far[1], "hi": far[2], "n": len(ood)},
-        "in_domain_false_reject": {"p": frr[0], "lo": frr[1], "hi": frr[2], "n": len(ind)},
-        "slot_exact": {"p": slot[0], "lo": slot[1], "hi": slot[2], "n": len(slot_rows)},
-    }
 
 
 def _eval_nlu(nlu, data: List[dict], reps: int, warmup: int, schema=None) -> Tuple[List[dict], List[float]]:
@@ -134,7 +116,7 @@ def bench_nlu(args, items=None) -> Dict[str, Any]:
         return {"status": "SKIPPED", "reason": f"{type(e).__name__}: {e}"}
 
     rows, lat = _eval_nlu(nlu, data, args.reps_nlu, args.warmup, nlu.schema)
-    m = _intent_metrics(rows)
+    m = intent_metrics(rows)
     lat_s = summarize(lat)
     valid = [r["schema_valid"] for r in rows if r["schema_valid"] is not None]
     out["repo_setfit"] = {
@@ -156,7 +138,7 @@ def bench_nlu(args, items=None) -> Dict[str, Any]:
         train = [json.loads(line) for line in Path(args.nlu_train).read_text().splitlines() if line.strip()]
         b = TfidfNLU(train)
         brows, blat = _eval_nlu(b, data, args.reps_nlu, args.warmup)
-        bm = _intent_metrics(brows)
+        bm = intent_metrics(brows)
         out["tfidf_logreg"] = {**bm, "latency_ms": summarize(blat)}
         print(
             f"  tfidf_logreg acc {100 * bm['intent_acc']['p']:.1f}%  OOD-FAR {100 * bm['ood_false_accept']['p']:.1f}%  "

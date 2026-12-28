@@ -113,6 +113,15 @@ A file is named `test_*.py` only if pytest should run it.
 
 ---
 
-## 3. Rules of Engagement for AI Agents
+## 3. Git & Pull Request Workflow
 
-Active rules and guardrails for automated AI development are maintained in [`AGENTS.md`](../AGENTS.md). Refer to that file for operational invariants regarding structural integrity, code placement, dynamic path resolution, and model storage.
+- Start each session by pulling the latest changes from `main`: `git pull origin main`.
+- Create a feature branch for every set of changes: `git checkout -b <your-branch-name>` and keep edits scoped to your subsystem to minimize merge conflicts.
+- Commit and push your branch (`git push origin <your-branch-name>`), then open a Pull Request into `main` once tests pass.
+- **Guardrails:** Never force-push directly to `main`. If you modify `pyproject.toml`, run `uv lock && uv export --no-hashes --all-extras -o requirements.txt` before committing.
+
+---
+
+## 4. Rules of Engagement for AI Agents
+
+Active rules and guardrails for automated AI development are maintained in [`AGENTS.md`](../../AGENTS.md). Refer to that file for operational invariants regarding structural integrity, code placement, dynamic path resolution, and model storage.

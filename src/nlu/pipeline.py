@@ -139,7 +139,6 @@ class VoiceToIntentPipeline:
         # 3. Locate & Load JSON Schema
         if schema_path is None:
             candidates = [
-                os.path.join(self.dict_dir, "command_schema.json"),
                 os.path.join(os.path.dirname(os.path.dirname(self.base_dir)), "schemas", "command_schema.json"),
                 os.path.join(self.base_dir, "schemas", "command_schema.json"),
             ]

@@ -171,7 +171,6 @@ src/dsp/
     ├── test_async_dsp_worker.py      # Unit tests for 2-thread FIFO handoff, fail-closed gating & pre-roll
     ├── test_speaker_verifier.py      # Unit tests & latency benchmarks for ECAPA-TDNN
     ├── test_enroll_doctor.py         # Tests for profile loading, saving & duration checks
-    ├── test_phat_vs_clean.py         # Comparative benchmark between SRP-PHAT and SRP-CLEAN
     ├── live_dsp_ab_benchmark.py      # Live/offline V0-V4 A/B ablation suite (RAM-staged, --no-save)
     └── live_latency_diagnostic.py    # 2-thread async Pi 4 latency diagnostic (JSON, CSV & 2-panel chart)
 ```
@@ -202,21 +201,33 @@ python3 src/dsp/test/plot_ab_benchmark.py --input data/dsp/output --pdf
 pytest src/dsp/test/test_speaker_verifier.py src/dsp/test/test_enroll_doctor.py -v
 ```
 
-Heuristic parameters and calibration targets across all 4 gates are tracked in [EMPIRICAL_THRESHOLDS_REGISTER.md](./EMPIRICAL_THRESHOLDS_REGISTER.md), and the full experimental methodology & metrics blueprint is documented in [PAPER_EVALUATION_PLAN.md](./PAPER_EVALUATION_PLAN.md).
+Heuristic parameters and calibration targets across all 4 gates are tracked in [EMPIRICAL_THRESHOLDS_REGISTER.md](../reports/EMPIRICAL_THRESHOLDS_REGISTER.md), and the full experimental methodology & metrics blueprint is documented in [PAPER_EVALUATION_PLAN.md](../reports/PAPER_EVALUATION_PLAN.md).
 
 ---
 
-## 5. Running on Raspberry Pi 4
+## 5. Hardware Audio Invariants, Recording & Raspberry Pi 4 Setup
 
-1. **Calibrate Microphone Gain (AlsaMixer):**
+All audio ingestion in `scrub-voice` (live ReSpeaker hardware or offline WAV simulation) must use the canonical `AudioStreamer` class (`src.dsp.source.audio_streamer.AudioStreamer`) rather than bespoke `arecord` loops or custom chunk slicers. Key edge invariants:
+- **RAM-first staging:** Capture/stage edge recordings and artifacts into `/dev/shm` in RAM first before copying to persistent storage, protecting the Raspberry Pi microSD card from dirty-writeback controller lockups.
+- **Format & DMA alignment:** Enforce 16-bit signed PCM (`subtype="PCM_16"`, `S16_LE`, 16 kHz) and power-of-two ALSA buffer/period sizes (`--buffer-size=65536 --period-size=8192`) to eliminate XRUNs.
+- **Driver isolation & clean teardown:** Never import/initialize `sounddevice` (PortAudio `Pa_Initialize()`) for passive inspection or telemetry (use `importlib.metadata.version()` for package versions). Terminate hardware recording via graceful `SIGINT` so ALSA releases DMA buffers cleanly.
+
+1. **Quick Hardware Recording & Tap Test (`tools/record_audio.py`):**
+   ```bash
+   python tools/record_audio.py -d 5                     # 6-mic recording (RAM-staged)
+   python tools/record_audio.py -d 5 --mono --eval       # Mono recording + ASR/NLU check
+   aplay -D plughw:Headphones,0 <file.wav>               # Earphone playback on Pi 3.5mm jack
+   ```
+
+2. **Calibrate Microphone Gain (AlsaMixer):**
    ```bash
    alsamixer
    # Press F6 -> Select 'seeed-8mic-voicecard'
-   # Set capture levels to 40% - 50% to prevent digital clipping (Peak < 20,000)
+   # Keep channels 1-6 identical (40% - 50%) to preserve array phase balance (Peak < 20,000)
    sudo alsactl store && sudo alsactl store -f /etc/voicecard/ac108_6mic.state
    ```
 
-2. **Execute Live DSP Daemon (or Full Supervisor Stack):**
+3. **Execute Live DSP Daemon (or Full Supervisor Stack):**
    ```bash
    python3 -m src.dsp.run_dsp --doctor-gate
    # Or launch the full stack with supervisor:
@@ -239,7 +250,7 @@ The following architectural and algorithmic issues remain open in the DSP / TSE 
 
 2. **SRP-CLEAN Calibration & Default Source Cap (`source/localizer.py`):**
    * **Unbounded Default `max_sources`:** Defaults to `num_mics - 1` ($5$) in `SRPLocalizer` unless capped to `3` by the caller, which can overload downstream beamforming and ECAPA verification under multi-reflection noise.
-   * **Empirical Threshold Calibration:** Heuristic stopping floors (`par_threshold`, `+0.15`, `0.25 * pass1_max`, `0.35`) and the $180^\circ$ mirror `coherence_threshold` (`0.50`, which trades lower opposing-switch recall for $5\times$ fewer ghosts in live Pi 4 `S2` tests) are tracked for calibration in [EMPIRICAL_THRESHOLDS_REGISTER.md](./EMPIRICAL_THRESHOLDS_REGISTER.md).
+   * **Empirical Threshold Calibration:** Heuristic stopping floors (`par_threshold`, `+0.15`, `0.25 * pass1_max`, `0.35`) and the $180^\circ$ mirror `coherence_threshold` (`0.50`, which trades lower opposing-switch recall for $5\times$ fewer ghosts in live Pi 4 `S2` tests) are tracked for calibration in [EMPIRICAL_THRESHOLDS_REGISTER.md](../reports/EMPIRICAL_THRESHOLDS_REGISTER.md).
 
 3. **Neural Denoiser Compute Margin & Seam Jumps (`V4` / `DuoFilterStreamingDenoiser`):**
    * Cascading raw stateful `duofilter_stateful.onnx` after `V3` classical DSP delivers strong pause noise suppression (`+20.3` to `+22.8 dB` on Pi 4), but raises P95 latency to `421–426 ms` (tight margin before the `500 ms` ALSA deadline if paired synchronously with ECAPA-TDNN) and introduces sharp pause-to-speech boundary jumps (`Seam Step P95 = 21.29 dB` in `S1`) when optional `continuous_slope` and `enable_snr_blend` rails are disabled.

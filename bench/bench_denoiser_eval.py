@@ -28,7 +28,6 @@ os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
 import argparse
-import math
 import re
 import time
 from dataclasses import dataclass, field
@@ -37,7 +36,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import soundfile as sf
-import torch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -45,9 +43,7 @@ if str(REPO_ROOT) not in sys.path:
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from src.asr.audio import load_audio
 from src.asr.bench_configs import CONFIGS, PRODUCTION_CONFIG
-from src.asr.vocab import vosk_grammar_phrases
 from src.dsp.source.beamformer import DASBeamformer
 from src.dsp.source.circuit_framing_config import AudioFramingConfig, CircularMicrophoneArray
 from src.dsp.source.localizer import SRPLocalizer
@@ -280,9 +276,7 @@ class DenoiserBenchmarkRunner:
         self.denoiser_old_20db = DuoFilterStreamingDenoiser(atten_lim_db=20.0, split_band_hz=None)
         # Condition C: New Split-Band Consonant Shield @ 2.5kHz, 20dB
         self.denoiser_new_shield = DuoFilterStreamingDenoiser(atten_lim_db=20.0, split_band_hz=2500.0)
-        # Condition D: Dialed-Back Full-Band @ 10dB
-        self.denoiser_dialed_10db = DuoFilterStreamingDenoiser(atten_lim_db=10.0, split_band_hz=None)
-        # Condition E: Split-Band Shield @ 10dB
+        # Condition D: Split-Band Shield @ 10dB
         self.denoiser_shield_10db = DuoFilterStreamingDenoiser(atten_lim_db=10.0, split_band_hz=2500.0)
         # Condition F: Default DuoFilterStreamingDenoiser (hybrid mode disabled)
         self.denoiser_continuous_slope = DuoFilterStreamingDenoiser()
@@ -378,7 +372,6 @@ class DenoiserBenchmarkRunner:
         # 2. Generate Denoiser variants
         clean_old_20db = self.denoiser_old_20db.enhance(beamformed)
         clean_new_shield = self.denoiser_new_shield.enhance(beamformed)
-        clean_dialed_10db = self.denoiser_dialed_10db.enhance(beamformed)
         clean_shield_10db = self.denoiser_shield_10db.enhance(beamformed)
         clean_continuous_slope = self.denoiser_continuous_slope.enhance(beamformed)
         clean_wiener = self.wiener_filter.process(beamformed, sr=16000)
@@ -390,10 +383,9 @@ class DenoiserBenchmarkRunner:
             sf.write(str(export_dir / f"{stem}_1_beamformed.wav"), beamformed, 16000)
             sf.write(str(export_dir / f"{stem}_2_old_20db.wav"), clean_old_20db, 16000)
             sf.write(str(export_dir / f"{stem}_3_new_shield_20db.wav"), clean_new_shield, 16000)
-            sf.write(str(export_dir / f"{stem}_4_dialed_10db.wav"), clean_dialed_10db, 16000)
-            sf.write(str(export_dir / f"{stem}_5_shield_10db.wav"), clean_shield_10db, 16000)
-            sf.write(str(export_dir / f"{stem}_6_continuous_slope.wav"), clean_continuous_slope, 16000)
-            sf.write(str(export_dir / f"{stem}_7_wiener.wav"), clean_wiener, 16000)
+            sf.write(str(export_dir / f"{stem}_4_shield_10db.wav"), clean_shield_10db, 16000)
+            sf.write(str(export_dir / f"{stem}_5_continuous_slope.wav"), clean_continuous_slope, 16000)
+            sf.write(str(export_dir / f"{stem}_6_wiener.wav"), clean_wiener, 16000)
 
         # 3. Transcribe and evaluate each condition
         conditions = [
@@ -566,9 +558,4 @@ def main():
 
 
 if __name__ == "__main__":
-    if "--unittest" in sys.argv:
-        import unittest
-        sys.argv.remove("--unittest")
-        unittest.main(module="test.test_continuous_slope")
-    else:
-        main()
+    main()

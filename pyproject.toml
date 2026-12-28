@@ -89,12 +89,6 @@ markers = [
 addopts = [
     "-p", "no:launch_testing",
     "-p", "no:launch_ros",
-    # Hand-run hardware scripts inside src/dsp/test (owned by DSP, not moved).
-    "--ignore=src/dsp/test/live_vad_hardware.py",
-    "--ignore=src/dsp/test/live_streamer_vad.py",
-    "--ignore=src/dsp/test/live_vad_localizer.py",
-    "--ignore=src/dsp/test/live_beamformer_integration.py",
-    "--ignore=src/dsp/test/plot_spatial_spectrum.py",
 ]
 filterwarnings = [
     "ignore::DeprecationWarning",

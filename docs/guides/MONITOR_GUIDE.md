@@ -70,6 +70,7 @@ src/monitor/
 └── ui/                       # Carbon Web Components & SCSS build config (outputs into static/)
 ```
 
+* **Carbon Compliance:** All edits to `src/monitor/static/index.html`, `src/monitor/static/app.js`, and `src/monitor/ui/monitor.scss` must use real `@carbon/web-components` and Carbon `g100` design tokens from `@carbon/styles` compiled into `src/monitor/static/vendor/` (never hand-rolled `:root` token overrides or fake `.cds-*` classes). Run `carbon-mcp` (`code_search` before adding UI components, `code_audit` after edits).
 * To rebuild static Carbon assets after editing `src/monitor/ui/monitor.scss`:
   ```bash
   cd src/monitor/ui && npm install && npm run build
