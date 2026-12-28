@@ -105,7 +105,13 @@ def bench_soak_async_dsp(args, items, mic_xy: np.ndarray, noise: NoiseSource) ->
     verifier = SpeakerVerifier(sample_rate=sr, similarity_threshold=audio_config.SPEAKER_SIM_THRESHOLD)
     _ = verifier.extract_embedding(dummy[0])
     doctor_profile = REPO_ROOT / "src" / "dsp" / "models" / "ecapa_tdnn" / "doctor_profile.npy"
-    if doctor_profile.exists():
+    if getattr(args, "doctor_wav", None):
+        import wave as _wave
+        with _wave.open(args.doctor_wav, "rb") as _w:
+            _ch, _nf = _w.getnchannels(), _w.getnframes()
+            _raw = np.frombuffer(_w.readframes(_nf), dtype=np.int16).reshape(-1, _ch).astype(np.float32) / 32768.0
+        doctor_emb = verifier.extract_embedding(_raw[: int(sr * 5.0), 0])
+    elif doctor_profile.exists():
         doctor_emb = np.load(doctor_profile).astype(np.float32)
     else:
         doctor_emb = np.ones(192, dtype=np.float32)
@@ -408,6 +414,7 @@ def parse_args():
     p.add_argument("--threads", type=int, default=2)
     p.add_argument("--no-dispatcher", action="store_true")
     p.add_argument("--async-dsp", action="store_true", help="Run soak test on the Week 14 2-thread async DSP + TargetSpeakerGate pipeline")
+    p.add_argument("--doctor-wav", default=None, help="Optional clean WAV of the Doctor to build the soak reference embedding")
     p.add_argument("--max-sources", type=int, default=4, help="Max concurrent tracked speakers in --async-dsp mode (default: 4)")
     p.add_argument("--sliding-window-chunks", type=int, default=5, help="Rolling re-verification window in chunks (default: 5 = 2.5s)")
     p.add_argument("--queue-maxsize", type=int, default=10, help="Bounded FIFO queue capacity (default: 10)")
@@ -432,6 +439,25 @@ def main():
     noise = NoiseSource(args.noise_wav, args.sr)
     items = build_items(args, rng)
 
+    outdir = Path(args.out) / (f"soak_{time.strftime('%Y%m%d_%H%M%S')}" + (f"_{args.tag}" if args.tag else ""))
+    outdir.mkdir(parents=True, exist_ok=True)
+
+    if args.async_dsp:
+        with ResourceSampler() as rs:
+            res = bench_soak_async_dsp(args, items, mic_xy, noise)
+        res["resources"] = rs.summary()
+        report = {"timestamp": time.time(), "hardware": hw_info(), "soak": res}
+        save_json_report(report, outdir / "report_soak.json")
+        if res.get("series_downsampled"):
+            def _write_async_ts(p):
+                with open(p, "w", newline="", encoding="utf-8") as f:
+                    w = csv.writer(f)
+                    w.writerow(["elapsed_hours", "rss_mb", "stage1_ms", "queue_depth", "cpu_temp_c"])
+                    w.writerows(res["series_downsampled"])
+            safe_ram_first_save(outdir / "soak_timeseries.csv", _write_async_ts)
+        print(f"\n Results saved to: {outdir}")
+        return
+
     nlu = None
     try:
         nlu = RepoNLU(args.threads)
@@ -454,25 +480,6 @@ def main():
             rig = DispatcherRig("soak")
         except Exception as e:
             print(f"  [warn] Dispatcher rig unavailable ({e})")
-
-    outdir = Path(args.out) / (f"soak_{time.strftime('%Y%m%d_%H%M%S')}" + (f"_{args.tag}" if args.tag else ""))
-    outdir.mkdir(parents=True, exist_ok=True)
-
-    if args.async_dsp:
-        with ResourceSampler() as rs:
-            res = bench_soak_async_dsp(args, items, mic_xy, noise)
-        res["resources"] = rs.summary()
-        report = {"timestamp": time.time(), "hardware": hw_info(), "soak": res}
-        save_json_report(report, outdir / "report_soak.json")
-        if res.get("series_downsampled"):
-            def _write_async_ts(p):
-                with open(p, "w", newline="", encoding="utf-8") as f:
-                    w = csv.writer(f)
-                    w.writerow(["elapsed_hours", "rss_mb", "stage1_ms", "queue_depth", "cpu_temp_c"])
-                    w.writerows(res["series_downsampled"])
-            safe_ram_first_save(outdir / "soak_timeseries.csv", _write_async_ts)
-        print(f"\n Results saved to: {outdir}")
-        return
 
     with ResourceSampler() as rs:
         res = bench_soak(args, reg, nlu, rig, items, mic_xy, noise)
