@@ -278,6 +278,8 @@ class VoskEngine:
             language="en",
             words=words,
             segment_start=0.0,  # filled in by the caller from the DSP timestamp
+            # After the splice: a log_event note comes from the free-form pass, which has no "[unk]".
+            unknown_speech=any(w["word"] == "[unk]" for w in vosk_words),
         )
 
     def transcribe(self, audio: np.ndarray, sr: int = 16000) -> ASRResult:

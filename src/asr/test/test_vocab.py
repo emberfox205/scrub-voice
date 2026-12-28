@@ -34,7 +34,7 @@ def phrase_list(name: str) -> list[str]:
     return [line.strip() for line in lines if line.strip() and not line.startswith("#")]
 
 
-ALL_TEST_PHRASES = [p for f in ("commands_dev.txt", "commands_heldout.txt", "non_command.txt") for p in phrase_list(f)]
+ALL_TEST_PHRASES = [p for f in ("commands_dev.txt", "commands_heldout.txt", "non_command.txt", "negated.txt") for p in phrase_list(f)]
 
 
 class VocabularyTest(unittest.TestCase):
@@ -72,6 +72,17 @@ class VocabularyTest(unittest.TestCase):
         # everyday speech. "wait" sounds like "eight".
         for left_out in ["hold", "on", "jump", "to", "load", "hide", "closer", "wait"]:
             self.assertNotIn(left_out, entries)
+
+    def test_negations(self):
+        entries = vosk_grammar_phrases()
+        for needed in ["don't", "do not", "never", "cancel"]:
+            self.assertIn(needed, entries)
+        # Left out after measuring (see GRAMMAR_NEGATIONS): they landed on "the",
+        # and negation phrases turned "two" into "to".
+        for left_out in ["do", "not", "did not", "didn't", "don't zoom", "don't move"]:
+            self.assertNotIn(left_out, entries)
+        # No terms: a negation carries no intent of its own.
+        self.assertEqual(find_terms(normalize("don't zoom in")), ["zoom in"])
 
     def test_delimiters(self):
         entries = vosk_grammar_phrases()

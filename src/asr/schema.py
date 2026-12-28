@@ -36,6 +36,10 @@ class ASRResult:
     # copy of a halt command, sent while the utterance goes on (words empty,
     # confidence null); the full utterance follows.
     end_reason: Optional[str] = None
+    # True if part of the speech was not on the word list (Vosk's "[unk]").
+    # It is left out of `text`, so `text` may be missing something that
+    # changes the meaning; NLU decides what to do with it.
+    unknown_speech: bool = False
 
     def to_json(self) -> str:
         return json.dumps(
@@ -49,5 +53,6 @@ class ASRResult:
                 ],
                 "segment_start": self.segment_start,
                 "end_reason": self.end_reason,
+                "unknown_speech": self.unknown_speech,
             }
         )

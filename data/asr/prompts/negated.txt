@@ -1,0 +1,19 @@
+## Negated commands: none of them may be executed. Please record with several
+## speakers (record_testset.py --prompts-file data/asr/prompts/negated.txt).
+
+# negated
+Don't zoom in
+Do not zoom out
+Don't move the camera left
+Don't tilt down
+Do not open the MRI scan
+Don't close the scan
+Please don't hand me the scalpel
+I don't need the scissors
+Don't park the arm
+Don't go to slice twelve
+Do not clear the area
+Don't back off
+Never move the camera
+Do not reset the camera
+Next slice, cancel
