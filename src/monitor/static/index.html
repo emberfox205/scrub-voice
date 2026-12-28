@@ -6,171 +6,178 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
-  <title>SCRUB-VOICE SURGICAL MONITOR</title>
-  <link rel="stylesheet" href="/static/style.css?v=4.0">
+  <title>Scrub-Voice Surgical Monitor</title>
+  <link rel="stylesheet" href="/static/vendor/carbon-styles.css?v=5.0">
+  <link rel="stylesheet" href="/static/style.css?v=5.0">
+  <script type="module" src="/static/vendor/carbon-components.js?v=5.0"></script>
 </head>
-<body>
+<body class="cds--g100">
+  <div class="monitor-shell">
 
-  <!-- 1. Carbon UI Shell Header (48px / 3rem) -->
-  <header class="cds-header">
-    <div class="cds-header-name">
-      <span class="cds-header-title">SCRUB-VOICE SURGICAL MONITOR</span>
-    </div>
-  </header>
-
-  <!-- 2. Dedicated Latest Voice Command Strip (Carbon layer-01, no nested boxes) -->
-  <section class="voice-command-strip" aria-label="Latest Voice Command">
-    <div class="voice-command-primary">
-      <span class="voice-kicker">Latest voice command</span>
-      <div id="transcriptText" class="voice-transcript">Listening for surgical voice commands...</div>
-    </div>
-
-    <div class="voice-command-metrics">
-      <div class="voice-metric-item">
-        <span class="metric-label">Intent</span>
-        <span id="voiceIntent" class="metric-value tabular-nums">--</span>
+    <!-- 1. Dedicated Latest Voice Command Strip -->
+    <section class="voice-command-strip" aria-label="Latest voice command">
+      <div class="voice-command-primary">
+        <span class="voice-kicker">Latest voice command</span>
+        <div id="transcriptText" class="voice-transcript">Listening for surgical voice commands...</div>
       </div>
-      <div class="voice-metric-item">
-        <span class="metric-label">Confidence</span>
-        <span id="confidencePill" class="metric-value tabular-nums">100%</span>
-      </div>
-      <div class="voice-metric-item">
-        <span class="metric-label">Latency</span>
-        <span id="latencyPill" class="metric-value tabular-nums">0.0 ms</span>
-      </div>
-    </div>
-  </section>
 
-  <!-- 3. Main Condensed Grid Workspace -->
-  <main class="main-layout">
-    <div class="split-workspace">
-
-      <!-- Left Column: Diagnostic Imaging Viewport (OHIF Pitch Black Canvas) -->
-      <section class="viewport-panel" aria-label="Diagnostic Imaging Viewport">
-        <div class="viewport-canvas-container">
-          <canvas id="dicomCanvas"></canvas>
-
-          <div class="hud-corner top-left">
-            <div>SCAN: <span id="hudScanType">STANDBY</span></div>
-          </div>
-          <div class="hud-corner top-right">
-            <div id="hudSliceRow">SLICE: <span id="statSlice">--</span> / <span id="statTotalSlices">--</span></div>
-          </div>
-          <div class="hud-corner bottom-left">
-            <div>ZOOM: <span id="statZoom">1.00x</span></div>
-          </div>
-          <div class="hud-corner bottom-right">
-            <div>W: 400 L: 40</div>
-          </div>
+      <div class="voice-command-metrics">
+        <div class="voice-metric-item">
+          <span class="metric-label">Intent</span>
+          <span id="voiceIntent" class="metric-value">--</span>
         </div>
-      </section>
-
-      <!-- Right Column: Cavity Camera + Compact Telemetry Filler -->
-      <aside class="sidebar-column" aria-label="Camera and Subsystem Telemetry">
-
-        <section class="camera-panel" aria-label="Surgical Cavity Camera">
-          <div class="panel-header">
-            <span class="panel-title">Surgical Cavity Feed</span>
-          </div>
-          <div class="camera-canvas-container">
-            <div class="camera-feed-placeholder">
-              <div class="cam-center-text">No active optical feed</div>
-            </div>
-          </div>
-        </section>
-
-        <!-- Compact Filler Telemetry (Reduced Footprint) -->
-        <section class="telemetry-panel" aria-label="Robot Subsystems Telemetry">
-          <div class="panel-header">
-            <span class="panel-title">Subsystem Status (Filler)</span>
-          </div>
-
-          <div class="telemetry-body">
-            <div class="telemetry-group">
-              <div class="group-header">
-                <span class="group-title">UR10e Arm</span>
-                <span id="telemRobotStatus" class="status-indicator standby">
-                  <span class="status-dot" aria-hidden="true"></span>
-                  <span class="status-text">STANDBY / OFFLINE</span>
-                </span>
-              </div>
-              <div class="kv-list">
-                <div class="kv-row">
-                  <span class="kv-key">TCP Pos</span>
-                  <span id="telemPose" class="kv-val tabular-nums">X: 0.0 mm | Y: 0.0 mm | Z: 0.0 mm</span>
-                </div>
-                <div class="kv-row">
-                  <span class="kv-key">TCP Ori</span>
-                  <span id="telemOrientation" class="kv-val tabular-nums">Rx: 0.0° | Ry: 0.0° | Rz: 0.0°</span>
-                </div>
-                <div class="kv-row">
-                  <span class="kv-key">Joints J1–J6</span>
-                  <span class="kv-val tabular-nums">0° · -90° · 0° · -90° · 0° · 0°</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="telemetry-group">
-              <div class="group-header">
-                <span class="group-title">RG-2 Gripper</span>
-                <span id="telemGripperStatus" class="status-indicator standby">
-                  <span class="status-dot" aria-hidden="true"></span>
-                  <span class="status-text">STANDBY / OFFLINE</span>
-                </span>
-              </div>
-              <div class="kv-list">
-                <div class="kv-row">
-                  <span class="kv-key">Active Tool</span>
-                  <span id="telemHeldTool" class="kv-val tool-active">NONE / PARKED</span>
-                </div>
-                <div class="kv-row">
-                  <span class="kv-key">Grip Force</span>
-                  <div class="meter-val-wrap">
-                    <span id="telemGripperForce" class="kv-val tabular-nums">0.0 N</span>
-                    <div class="threshold-meter"><div id="telemForceMeter" class="meter-fill"></div></div>
-                  </div>
-                </div>
-                <div class="kv-row">
-                  <span class="kv-key">Finger Width</span>
-                  <div class="meter-val-wrap">
-                    <span id="telemGripperWidth" class="kv-val tabular-nums">0.0 mm</span>
-                    <div class="threshold-meter"><div id="telemWidthMeter" class="meter-fill"></div></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-      </aside>
-    </div>
-
-    <!-- 4. Bottom Section: EMR Voice Audit Log (Carbon DataTable sm: 32px rows & headers) -->
-    <section class="audit-panel" aria-label="Intraoperative Voice Audit Log">
-      <div class="panel-header">
-        <span class="panel-title">EMR Voice Audit Log</span>
-        <span id="auditCountLabel" class="panel-meta tabular-nums">0 events</span>
-      </div>
-      <div class="audit-table-container">
-        <table class="audit-table">
-          <thead>
-            <tr>
-              <th class="col-time">Timestamp</th>
-              <th class="col-trigger">Command / Trigger</th>
-              <th class="col-intent">Parsed Intent</th>
-              <th class="col-status">Status</th>
-            </tr>
-          </thead>
-          <tbody id="auditLogTableBody">
-            <tr>
-              <td colspan="4" class="empty-log-msg">No intraoperative voice events recorded yet.</td>
-            </tr>
-          </tbody>
-        </table>
+        <div class="voice-metric-item">
+          <span class="metric-label">Confidence</span>
+          <span id="voiceConfidence" class="metric-value">100%</span>
+        </div>
+        <div class="voice-metric-item">
+          <span class="metric-label">Latency</span>
+          <span id="voiceLatency" class="metric-value">0.0 ms</span>
+        </div>
       </div>
     </section>
-  </main>
 
-  <script src="/static/app.js?v=4.0"></script>
+    <!-- 2. Main Carbon Condensed 2x Grid Workspace -->
+    <main id="main-content" class="main-workspace">
+      <div class="cds--css-grid cds--css-grid--full-width cds--css-grid--condensed workspace-grid">
+
+        <!-- Left Column: Diagnostic Imaging Viewport -->
+        <section class="cds--sm:col-span-4 cds--md:col-span-5 cds--lg:col-span-12 workspace-col" aria-label="Diagnostic imaging viewport">
+          <div class="viewport-panel">
+            <div class="viewport-canvas-container">
+              <canvas id="dicomCanvas" class="viewport-canvas"></canvas>
+
+              <div class="hud-corner top-left">
+                <div>SCAN: <span id="hudScanType">STANDBY</span></div>
+              </div>
+              <div class="hud-corner top-right">
+                <div id="hudSliceRow">SLICE: <span id="statSlice">--</span> / <span id="statTotalSlices">--</span></div>
+              </div>
+              <div class="hud-corner bottom-left">
+                <div>ZOOM: <span id="statZoom">1.00x</span></div>
+              </div>
+              <div class="hud-corner bottom-right">
+                <div>W: 400 L: 40</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right Column: Optical Feed + Subsystem Status -->
+        <aside class="cds--sm:col-span-4 cds--md:col-span-3 cds--lg:col-span-4 workspace-col sidebar-column" aria-label="Optical feed and subsystem status">
+
+          <section class="camera-panel" aria-label="Surgical cavity feed">
+            <div class="viewport-canvas-container">
+              <canvas id="cavityCanvas" class="viewport-canvas"></canvas>
+            </div>
+          </section>
+
+          <section class="telemetry-panel" aria-label="Subsystem status">
+            <div class="panel-header">
+              <span class="panel-title">Subsystem status</span>
+            </div>
+
+            <div class="telemetry-group">
+              <div class="group-header">
+                <span class="group-title">UR10e arm</span>
+                <cds-icon-indicator id="telemRobotStatus" kind="not-started" size="16" label="Offline"></cds-icon-indicator>
+              </div>
+              <div class="telemetry-list">
+                <div class="telemetry-row">
+                  <span class="telemetry-key">TCP position</span>
+                  <span id="telemPose" class="telemetry-val">0.0, 0.0, 0.0 mm</span>
+                </div>
+                <div class="telemetry-row">
+                  <span class="telemetry-key">TCP orientation</span>
+                  <span id="telemOrientation" class="telemetry-val">0.0, 0.0, 0.0°</span>
+                </div>
+                <div class="telemetry-row">
+                  <span class="telemetry-key">Joints J1–J6</span>
+                  <span id="telemJoints" class="telemetry-val">0, -90, 0, -90, 0, 0°</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="telemetry-group">
+              <div class="group-header">
+                <span class="group-title">RG-2 gripper</span>
+                <cds-icon-indicator id="telemGripperStatus" kind="not-started" size="16" label="Offline"></cds-icon-indicator>
+              </div>
+              <div class="telemetry-list">
+                <div class="telemetry-row">
+                  <span class="telemetry-key">Active tool</span>
+                  <span id="telemHeldTool" class="telemetry-val">None</span>
+                </div>
+                <div class="telemetry-row">
+                  <span class="telemetry-key">Grip force</span>
+                  <div class="meter-val-wrap">
+                    <span id="telemGripperForce" class="telemetry-val">0.0 N</span>
+                    <cds-progress-bar
+                      id="telemForceMeter"
+                      class="telemetry-progress"
+                      size="small"
+                      type="inline"
+                      max="40"
+                      value="0"
+                      hide-label
+                      label="Grip force">
+                    </cds-progress-bar>
+                  </div>
+                </div>
+                <div class="telemetry-row">
+                  <span class="telemetry-key">Finger width</span>
+                  <div class="meter-val-wrap">
+                    <span id="telemGripperWidth" class="telemetry-val">0.0 mm</span>
+                    <cds-progress-bar
+                      id="telemWidthMeter"
+                      class="telemetry-progress"
+                      size="small"
+                      type="inline"
+                      max="110"
+                      value="0"
+                      hide-label
+                      label="Finger width">
+                    </cds-progress-bar>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+        </aside>
+      </div>
+
+      <!-- 3. Bottom Section: Voice Audit Log (32px header + Carbon DataTable sm) -->
+      <section class="audit-panel" aria-label="Voice audit log">
+        <div class="panel-header">
+          <span class="panel-title">Voice audit log</span>
+          <span id="auditCountLabel" class="panel-meta">0 events</span>
+        </div>
+        <div class="audit-table-container">
+          <cds-table size="sm" aria-label="Voice audit log">
+            <cds-table-head>
+              <cds-table-header-row>
+                <cds-table-header-cell>Timestamp</cds-table-header-cell>
+                <cds-table-header-cell>Command</cds-table-header-cell>
+                <cds-table-header-cell>Intent</cds-table-header-cell>
+                <cds-table-header-cell>Status</cds-table-header-cell>
+              </cds-table-header-row>
+            </cds-table-head>
+            <cds-table-body id="auditLogTableBody">
+              <cds-table-row>
+                <cds-table-cell class="audit-cell-mono">--</cds-table-cell>
+                <cds-table-cell class="audit-table-empty">No intraoperative voice events recorded yet.</cds-table-cell>
+                <cds-table-cell>--</cds-table-cell>
+                <cds-table-cell>--</cds-table-cell>
+              </cds-table-row>
+            </cds-table-body>
+          </cds-table>
+        </div>
+      </section>
+    </main>
+
+  </div>
+
+  <script src="/static/app.js?v=5.0"></script>
 </body>
 </html>

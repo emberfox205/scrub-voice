@@ -1,0 +1,312 @@
+@use '@carbon/styles/scss/spacing' as *;
+@use '@carbon/styles/scss/type' as type;
+@use '@carbon/styles/scss/colors' as colors;
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+  background-color: var(--cds-background);
+  color: var(--cds-text-primary);
+}
+
+.monitor-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background-color: var(--cds-background);
+}
+
+/* 1. Latest voice command strip (layer-01) */
+.voice-command-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $spacing-06;
+  padding: $spacing-03 $spacing-05;
+  background-color: var(--cds-layer-01);
+  border-bottom: 1px solid var(--cds-border-subtle-00);
+  flex-shrink: 0;
+}
+
+.voice-command-primary {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-01;
+}
+
+.voice-kicker {
+  @include type.type-style('label-01');
+  color: var(--cds-text-helper);
+}
+
+.voice-transcript {
+  @include type.type-style('heading-02');
+  color: var(--cds-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.voice-command-metrics {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.voice-metric-item {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-01;
+  padding: 0 $spacing-05;
+  border-left: 1px solid var(--cds-border-subtle-01);
+
+  &:last-child {
+    padding-right: 0;
+  }
+}
+
+.metric-label {
+  @include type.type-style('label-01');
+  color: var(--cds-text-helper);
+}
+
+.metric-value {
+  @include type.type-style('code-01');
+  color: var(--cds-text-primary);
+}
+
+/* 2. Main workspace (Carbon condensed 2x grid) */
+.main-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.workspace-grid {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: none;
+  padding-inline: 0;
+  margin-inline: 0;
+  grid-auto-rows: minmax(0, 1fr);
+}
+
+.workspace-col {
+  height: 100%;
+  min-height: 0;
+  padding-inline: 0;
+  margin-inline: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Diagnostic imaging & surgical optical canvas panels (OHIF black canvas) */
+.viewport-panel {
+  flex: 1;
+  min-height: 0;
+  background-color: colors.$black;
+  border-right: 1px solid var(--cds-border-subtle-00);
+  border-bottom: 1px solid var(--cds-border-subtle-00);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.viewport-canvas-container {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  background-color: colors.$black;
+}
+
+.viewport-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  background-color: colors.$black;
+}
+
+.hud-corner {
+  @include type.type-style('code-01');
+  position: absolute;
+  padding: $spacing-02 $spacing-03;
+  color: var(--cds-text-helper);
+  pointer-events: none;
+  z-index: 10;
+
+  span {
+    color: var(--cds-text-primary);
+  }
+
+  &.top-left {
+    top: $spacing-02;
+    left: $spacing-02;
+  }
+
+  &.top-right {
+    top: $spacing-02;
+    right: $spacing-02;
+    text-align: right;
+  }
+
+  &.bottom-left {
+    bottom: $spacing-02;
+    left: $spacing-02;
+  }
+
+  &.bottom-right {
+    bottom: $spacing-02;
+    right: $spacing-02;
+    text-align: right;
+  }
+}
+
+/* Right sidebar: optical feed + subsystem status */
+.sidebar-column {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--cds-border-subtle-00);
+  background-color: var(--cds-background);
+}
+
+.camera-panel {
+  flex: 1;
+  min-height: 0;
+  background-color: colors.$black;
+  border-bottom: 1px solid var(--cds-border-subtle-00);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.panel-header {
+  height: $spacing-07;
+  min-height: $spacing-07;
+  background-color: var(--cds-layer-01);
+  border-bottom: 1px solid var(--cds-border-subtle-01);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 $spacing-05;
+  flex-shrink: 0;
+}
+
+.panel-title {
+  @include type.type-style('heading-compact-01');
+  color: var(--cds-text-primary);
+}
+
+.panel-meta {
+  @include type.type-style('code-01');
+  color: var(--cds-text-helper);
+}
+
+.telemetry-panel {
+  flex: 0 0 auto;
+  background-color: var(--cds-layer-01);
+  display: flex;
+  flex-direction: column;
+}
+
+.telemetry-group {
+  padding: $spacing-03 $spacing-05;
+  border-bottom: 1px solid var(--cds-border-subtle-01);
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-02;
+
+  &:last-child {
+    border-bottom: none;
+  }
+}
+
+.group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $spacing-03;
+}
+
+.group-title {
+  @include type.type-style('heading-compact-01');
+  color: var(--cds-text-primary);
+}
+
+.telemetry-list {
+  margin-bottom: 0;
+}
+
+.telemetry-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $spacing-03;
+  padding-block: $spacing-01;
+}
+
+.telemetry-key {
+  @include type.type-style('label-01');
+  color: var(--cds-text-helper);
+  flex-shrink: 0;
+}
+
+.telemetry-val {
+  @include type.type-style('code-01');
+  color: var(--cds-text-primary);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.meter-val-wrap {
+  display: flex;
+  align-items: center;
+  gap: $spacing-03;
+  min-width: 0;
+}
+
+.telemetry-progress {
+  width: $spacing-10;
+  flex-shrink: 0;
+}
+
+/* 3. Bottom section: Voice audit log (32px header + Carbon DataTable sm) */
+.audit-panel {
+  flex: 0 0 13.5rem;
+  min-height: 11.5rem;
+  background-color: var(--cds-layer-01);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.audit-table-container {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.audit-table-empty {
+  color: var(--cds-text-helper);
+}
+
+.audit-cell-mono {
+  @include type.type-style('code-01');
+  color: var(--cds-text-secondary);
+}

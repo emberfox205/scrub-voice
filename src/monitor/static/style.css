@@ -1,173 +1,32 @@
-/*
-  Scrub-Voice Intraoperative Surgical Monitor
-  Design Specification: IBM Carbon Design System (g100 Dark Theme, Condensed 2x Grid)
-  Imaging Layout: OHIF Viewer DICOM Standards
-  100% Offline Air-Gapped — Zero External CDN / Web Font Dependencies
-*/
-
-:root {
-  /* Carbon g100 Color Tokens */
-  --cds-background: #161616;
-  --cds-layer-01: #262626;
-  --cds-layer-02: #393939;
-  --cds-border-subtle-00: #393939;
-  --cds-border-subtle-01: #525252;
-  --cds-canvas-bg: #000000;
-
-  /* Carbon Text Tokens */
-  --cds-text-primary: #f4f4f4;
-  --cds-text-secondary: #c6c6c6;
-  --cds-text-helper: #8d8d8d;
-  --cds-text-disabled: #6f6f6f;
-
-  /* Carbon Support / Status Tokens */
-  --cds-support-success: #42be65;
-  --cds-support-warning: #f1c21b;
-  --cds-support-error: #fa4d56;
-  --cds-support-info: #4589ff;
-  --cds-support-standby: #8d8d8d;
-
-  /* Carbon Spacing Scale */
-  --cds-spacing-01: 0.125rem; /* 2px */
-  --cds-spacing-02: 0.25rem;  /* 4px */
-  --cds-spacing-03: 0.5rem;   /* 8px */
-  --cds-spacing-04: 0.75rem;  /* 12px */
-  --cds-spacing-05: 1rem;     /* 16px */
-  --cds-spacing-06: 1.5rem;   /* 24px */
-
-  /* Carbon Productive Type Tokens */
-  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --cds-label-01-size: 0.75rem;          /* 12px */
-  --cds-label-01-lh: 1rem;               /* 16px */
-  --cds-body-compact-01-size: 0.875rem;  /* 14px */
-  --cds-body-compact-01-lh: 1.125rem;    /* 18px */
-  --cds-heading-compact-01-size: 0.875rem; /* 14px */
-  --cds-heading-compact-01-lh: 1.125rem; /* 18px */
-  --cds-heading-02-size: 1rem;           /* 16px */
-  --cds-heading-02-lh: 1.375rem;         /* 22px */
-}
-
-* {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
-}
-
-html {
-  width: 100%;
-  height: 100%;
-  font-size: 16px;
-}
-
+html,
 body {
   width: 100%;
   height: 100%;
-  background-color: var(--cds-background);
-  color: var(--cds-text-primary);
-  font-family: var(--font-sans);
-  font-size: var(--cds-body-compact-01-size);
-  line-height: var(--cds-body-compact-01-lh);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
   overflow: hidden;
   user-select: none;
-}
-
-.tabular-nums {
-  font-family: var(--font-sans);
-  font-variant-numeric: tabular-nums;
-}
-
-/* ==========================================================================
-   1. CARBON UI SHELL HEADER (48px / 3rem)
-   ========================================================================== */
-.cds-header {
-  height: 3rem;
-  min-height: 3rem;
   background-color: var(--cds-background);
-  border-bottom: 1px solid var(--cds-border-subtle-00);
+  color: var(--cds-text-primary);
+}
+
+.monitor-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background-color: var(--cds-background);
+}
+
+/* 1. Latest voice command strip (layer-01) */
+.voice-command-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 var(--cds-spacing-05);
-  gap: var(--cds-spacing-05);
-}
-
-.cds-header-name {
-  display: flex;
-  align-items: baseline;
-  gap: var(--cds-spacing-03);
-  white-space: nowrap;
-}
-
-.cds-header-title {
-  font-size: var(--cds-heading-compact-01-size);
-  font-weight: 600;
-  line-height: var(--cds-heading-compact-01-lh);
-  color: var(--cds-text-primary);
-  letter-spacing: 0.01em;
-}
-
-/* Carbon Status Indicator (Shape + Text, Zero Bordered Pills) */
-.status-indicator {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--cds-spacing-03);
-  font-size: var(--cds-label-01-size);
-  line-height: var(--cds-label-01-lh);
-  font-weight: 600;
-  color: var(--cds-text-secondary);
-  white-space: nowrap;
-}
-
-.status-dot {
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 50%;
-  background-color: var(--cds-support-standby);
-  flex-shrink: 0;
-}
-
-.status-indicator.normal .status-dot {
-  background-color: var(--cds-support-success);
-}
-.status-indicator.normal .status-text {
-  color: var(--cds-text-primary);
-}
-
-.status-indicator.warning .status-dot {
-  background-color: var(--cds-support-warning);
-  border-radius: 0;
-  transform: rotate(45deg);
-}
-.status-indicator.warning .status-text {
-  color: var(--cds-support-warning);
-}
-
-.status-indicator.critical .status-dot {
-  background-color: var(--cds-support-error);
-  border-radius: 0;
-}
-.status-indicator.critical .status-text {
-  color: var(--cds-support-error);
-}
-
-.status-indicator.standby .status-text {
-  color: var(--cds-text-helper);
-}
-
-/* ==========================================================================
-   2. DEDICATED VOICE COMMAND STRIP (~60px, Carbon layer-01, Borderless Inner Content)
-   ========================================================================== */
-.voice-command-strip {
-  min-height: 3.75rem;
+  gap: 1.5rem;
+  padding: 0.5rem 1rem;
   background-color: var(--cds-layer-01);
   border-bottom: 1px solid var(--cds-border-subtle-00);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--cds-spacing-03) var(--cds-spacing-05);
-  gap: var(--cds-spacing-06);
+  flex-shrink: 0;
 }
 
 .voice-command-primary {
@@ -175,22 +34,22 @@ body {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--cds-spacing-01);
+  gap: 0.125rem;
 }
 
 .voice-kicker {
-  font-size: var(--cds-label-01-size);
-  line-height: var(--cds-label-01-lh);
-  font-weight: 400;
+  font-size: var(--cds-label-01-font-size, 0.75rem);
+  font-weight: var(--cds-label-01-font-weight, 400);
+  line-height: var(--cds-label-01-line-height, 1.33333);
+  letter-spacing: var(--cds-label-01-letter-spacing, 0.32px);
   color: var(--cds-text-helper);
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
 }
 
 .voice-transcript {
-  font-size: var(--cds-heading-02-size);
-  line-height: var(--cds-heading-02-lh);
-  font-weight: 600;
+  font-size: var(--cds-heading-02-font-size, 1rem);
+  font-weight: var(--cds-heading-02-font-weight, 600);
+  line-height: var(--cds-heading-02-line-height, 1.5);
+  letter-spacing: var(--cds-heading-02-letter-spacing, 0);
   color: var(--cds-text-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -206,204 +65,184 @@ body {
 .voice-metric-item {
   display: flex;
   flex-direction: column;
-  gap: var(--cds-spacing-01);
-  padding: 0 var(--cds-spacing-05);
+  gap: 0.125rem;
+  padding: 0 1rem;
   border-left: 1px solid var(--cds-border-subtle-01);
 }
-
 .voice-metric-item:last-child {
   padding-right: 0;
 }
 
 .metric-label {
-  font-size: var(--cds-label-01-size);
-  line-height: var(--cds-label-01-lh);
+  font-size: var(--cds-label-01-font-size, 0.75rem);
+  font-weight: var(--cds-label-01-font-weight, 400);
+  line-height: var(--cds-label-01-line-height, 1.33333);
+  letter-spacing: var(--cds-label-01-letter-spacing, 0.32px);
   color: var(--cds-text-helper);
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
 }
 
 .metric-value {
-  font-size: var(--cds-heading-compact-01-size);
-  line-height: var(--cds-heading-compact-01-lh);
-  font-weight: 600;
+  font-family: var(--cds-code-01-font-family, 'IBM Plex Mono', system-ui, -apple-system, BlinkMacSystemFont, '.SFNSText-Regular', monospace);
+  font-size: var(--cds-code-01-font-size, 0.75rem);
+  font-weight: var(--cds-code-01-font-weight, 400);
+  line-height: var(--cds-code-01-line-height, 1.33333);
+  letter-spacing: var(--cds-code-01-letter-spacing, 0.32px);
   color: var(--cds-text-primary);
 }
 
-/* ==========================================================================
-   3. MAIN WORKSPACE (Condensed 2x Grid: 1px --cds-border-subtle-00 Dividers)
-   ========================================================================== */
-.main-layout {
-  height: calc(100vh - 3rem - 3.75rem);
+/* 2. Main workspace (Carbon condensed 2x grid) */
+.main-workspace {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  background-color: var(--cds-background);
-  min-height: 0;
 }
 
-.split-workspace {
+.workspace-grid {
   flex: 1;
-  display: grid;
-  grid-template-columns: 3fr 1fr;
   min-height: 0;
+  width: 100%;
+  max-width: none;
+  padding-inline: 0;
+  margin-inline: 0;
+  grid-auto-rows: minmax(0, 1fr);
 }
 
-@media (max-width: 1200px) {
-  .split-workspace {
-    grid-template-columns: 2fr 1fr;
-  }
-}
-
-.panel-header {
-  height: 2rem;
-  min-height: 2rem;
-  background-color: var(--cds-layer-01);
-  border-bottom: 1px solid var(--cds-border-subtle-00);
+.workspace-col {
+  height: 100%;
+  min-height: 0;
+  padding-inline: 0;
+  margin-inline: 0;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 var(--cds-spacing-05);
-  flex-shrink: 0;
+  flex-direction: column;
+  overflow: hidden;
 }
 
-.panel-title {
-  font-size: var(--cds-heading-compact-01-size);
-  line-height: var(--cds-heading-compact-01-lh);
-  font-weight: 600;
-  color: var(--cds-text-primary);
-}
-
-.panel-meta {
-  font-size: var(--cds-label-01-size);
-  line-height: var(--cds-label-01-lh);
-  color: var(--cds-text-helper);
-}
-
-/* ==========================================================================
-   4. DIAGNOSTIC IMAGING VIEWPORT (OHIF Pitch Black)
-   ========================================================================== */
+/* Diagnostic imaging & surgical optical canvas panels (OHIF black canvas) */
 .viewport-panel {
-  background-color: var(--cds-canvas-bg);
+  flex: 1;
+  min-height: 0;
+  background-color: #000000;
   border-right: 1px solid var(--cds-border-subtle-00);
   border-bottom: 1px solid var(--cds-border-subtle-00);
   display: flex;
   flex-direction: column;
-  min-height: 0;
   overflow: hidden;
 }
 
 .viewport-canvas-container {
   flex: 1;
-  position: relative;
-  background-color: var(--cds-canvas-bg);
   min-height: 0;
+  position: relative;
+  background-color: #000000;
 }
 
-#dicomCanvas {
+.viewport-canvas {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   display: block;
-  background-color: var(--cds-canvas-bg);
+  background-color: #000000;
 }
 
 .hud-corner {
+  font-family: var(--cds-code-01-font-family, 'IBM Plex Mono', system-ui, -apple-system, BlinkMacSystemFont, '.SFNSText-Regular', monospace);
+  font-size: var(--cds-code-01-font-size, 0.75rem);
+  font-weight: var(--cds-code-01-font-weight, 400);
+  line-height: var(--cds-code-01-line-height, 1.33333);
+  letter-spacing: var(--cds-code-01-letter-spacing, 0.32px);
   position: absolute;
-  padding: var(--cds-spacing-02) var(--cds-spacing-03);
-  font-size: var(--cds-label-01-size);
-  line-height: var(--cds-label-01-lh);
+  padding: 0.25rem 0.5rem;
   color: var(--cds-text-helper);
   pointer-events: none;
   z-index: 10;
 }
-
 .hud-corner span {
   color: var(--cds-text-primary);
-  font-weight: 600;
 }
-
 .hud-corner.top-left {
-  top: var(--cds-spacing-03);
-  left: var(--cds-spacing-03);
+  top: 0.25rem;
+  left: 0.25rem;
 }
-
 .hud-corner.top-right {
-  top: var(--cds-spacing-03);
-  right: var(--cds-spacing-03);
+  top: 0.25rem;
+  right: 0.25rem;
   text-align: right;
 }
-
 .hud-corner.bottom-left {
-  bottom: var(--cds-spacing-03);
-  left: var(--cds-spacing-03);
+  bottom: 0.25rem;
+  left: 0.25rem;
 }
-
 .hud-corner.bottom-right {
-  bottom: var(--cds-spacing-03);
-  right: var(--cds-spacing-03);
+  bottom: 0.25rem;
+  right: 0.25rem;
   text-align: right;
 }
 
-/* ==========================================================================
-   5. SIDEBAR: SURGICAL CAMERA + COMPACT TELEMETRY FILLER
-   ========================================================================== */
+/* Right sidebar: optical feed + subsystem status */
 .sidebar-column {
+  height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  min-height: 0;
   border-bottom: 1px solid var(--cds-border-subtle-00);
   background-color: var(--cds-background);
 }
 
 .camera-panel {
   flex: 1;
-  min-height: 10rem;
-  background-color: var(--cds-canvas-bg);
+  min-height: 0;
+  background-color: #000000;
   border-bottom: 1px solid var(--cds-border-subtle-00);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
-.camera-canvas-container {
-  flex: 1;
-  width: 100%;
-  background-color: var(--cds-canvas-bg);
+.panel-header {
+  height: 2rem;
+  min-height: 2rem;
+  background-color: var(--cds-layer-01);
+  border-bottom: 1px solid var(--cds-border-subtle-01);
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
+  padding: 0 1rem;
+  flex-shrink: 0;
 }
 
-.cam-center-text {
-  font-size: var(--cds-label-01-size);
-  line-height: var(--cds-label-01-lh);
-  font-weight: 600;
+.panel-title {
+  font-size: var(--cds-heading-compact-01-font-size, 0.875rem);
+  font-weight: var(--cds-heading-compact-01-font-weight, 600);
+  line-height: var(--cds-heading-compact-01-line-height, 1.28572);
+  letter-spacing: var(--cds-heading-compact-01-letter-spacing, 0.16px);
+  color: var(--cds-text-primary);
+}
+
+.panel-meta {
+  font-family: var(--cds-code-01-font-family, 'IBM Plex Mono', system-ui, -apple-system, BlinkMacSystemFont, '.SFNSText-Regular', monospace);
+  font-size: var(--cds-code-01-font-size, 0.75rem);
+  font-weight: var(--cds-code-01-font-weight, 400);
+  line-height: var(--cds-code-01-line-height, 1.33333);
+  letter-spacing: var(--cds-code-01-letter-spacing, 0.32px);
   color: var(--cds-text-helper);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 
-/* Reduced Telemetry Filler Panel */
 .telemetry-panel {
   flex: 0 0 auto;
-  background-color: var(--cds-background);
-  display: flex;
-  flex-direction: column;
-}
-
-.telemetry-body {
+  background-color: var(--cds-layer-01);
   display: flex;
   flex-direction: column;
 }
 
 .telemetry-group {
-  padding: var(--cds-spacing-03) var(--cds-spacing-05);
-  border-bottom: 1px solid var(--cds-border-subtle-00);
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--cds-border-subtle-01);
   display: flex;
   flex-direction: column;
-  gap: var(--cds-spacing-02);
+  gap: 0.25rem;
 }
-
 .telemetry-group:last-child {
   border-bottom: none;
 }
@@ -412,39 +251,44 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--cds-spacing-03);
+  gap: 0.5rem;
 }
 
 .group-title {
-  font-size: var(--cds-label-01-size);
-  line-height: var(--cds-label-01-lh);
-  font-weight: 600;
-  color: var(--cds-text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
+  font-size: var(--cds-heading-compact-01-font-size, 0.875rem);
+  font-weight: var(--cds-heading-compact-01-font-weight, 600);
+  line-height: var(--cds-heading-compact-01-line-height, 1.28572);
+  letter-spacing: var(--cds-heading-compact-01-letter-spacing, 0.16px);
+  color: var(--cds-text-primary);
 }
 
-.kv-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--cds-spacing-02);
+.telemetry-list {
+  margin-bottom: 0;
 }
 
-.kv-row {
+.telemetry-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--cds-spacing-03);
-  font-size: var(--cds-label-01-size);
-  line-height: var(--cds-label-01-lh);
+  gap: 0.5rem;
+  padding-block: 0.125rem;
 }
 
-.kv-key {
+.telemetry-key {
+  font-size: var(--cds-label-01-font-size, 0.75rem);
+  font-weight: var(--cds-label-01-font-weight, 400);
+  line-height: var(--cds-label-01-line-height, 1.33333);
+  letter-spacing: var(--cds-label-01-letter-spacing, 0.32px);
   color: var(--cds-text-helper);
   flex-shrink: 0;
 }
 
-.kv-val {
+.telemetry-val {
+  font-family: var(--cds-code-01-font-family, 'IBM Plex Mono', system-ui, -apple-system, BlinkMacSystemFont, '.SFNSText-Regular', monospace);
+  font-size: var(--cds-code-01-font-size, 0.75rem);
+  font-weight: var(--cds-code-01-font-weight, 400);
+  line-height: var(--cds-code-01-line-height, 1.33333);
+  letter-spacing: var(--cds-code-01-letter-spacing, 0.32px);
   color: var(--cds-text-primary);
   text-align: right;
   white-space: nowrap;
@@ -452,113 +296,44 @@ body {
   text-overflow: ellipsis;
 }
 
-.tool-active {
-  font-weight: 600;
-  color: var(--cds-text-primary);
-}
-
 .meter-val-wrap {
   display: flex;
   align-items: center;
-  gap: var(--cds-spacing-03);
+  gap: 0.5rem;
+  min-width: 0;
 }
 
-.threshold-meter {
-  width: 3.5rem;
-  height: var(--cds-spacing-02);
-  background-color: var(--cds-layer-01);
-  overflow: hidden;
+.telemetry-progress {
+  width: 4rem;
+  flex-shrink: 0;
 }
 
-.meter-fill {
-  width: 0%;
-  height: 100%;
-  background-color: var(--cds-text-helper);
-  transition: width 0.15s ease-out;
-}
-
-/* ==========================================================================
-   6. BOTTOM SECTION: EMR VOICE AUDIT LOG (Carbon DataTable sm: 32px rows)
-   ========================================================================== */
+/* 3. Bottom section: Voice audit log (32px header + Carbon DataTable sm) */
 .audit-panel {
-  height: 13.5rem; /* ~216px: Header (32px) + Column Header (32px) + ~4-5 rows (32px each) */
-  min-height: 12rem;
-  background-color: var(--cds-background);
+  flex: 0 0 13.5rem;
+  min-height: 11.5rem;
+  background-color: var(--cds-layer-01);
   display: flex;
   flex-direction: column;
-  flex-shrink: 0;
+  overflow: hidden;
 }
 
 .audit-table-container {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
 }
 
-.audit-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--cds-body-compact-01-size);
-  line-height: var(--cds-body-compact-01-lh);
-}
-
-.audit-table thead {
-  position: sticky;
-  top: 0;
-  background-color: var(--cds-layer-02);
-  z-index: 5;
-}
-
-/* Carbon DataTable Spec: thead and tbody rows share identical height (sm = 32px / 2rem) */
-.audit-table th {
-  height: 2rem;
-  text-align: left;
-  padding: 0 var(--cds-spacing-05);
-  font-size: var(--cds-heading-compact-01-size);
-  line-height: var(--cds-heading-compact-01-lh);
-  font-weight: 600;
-  color: var(--cds-text-primary);
-  border-bottom: 1px solid var(--cds-border-subtle-01);
-}
-
-.audit-table td {
-  height: 2rem;
-  padding: 0 var(--cds-spacing-05);
-  font-size: var(--cds-body-compact-01-size);
-  line-height: var(--cds-body-compact-01-lh);
-  color: var(--cds-text-secondary);
-  border-bottom: 1px solid var(--cds-border-subtle-00);
-}
-
-.audit-table tbody tr {
-  background-color: var(--cds-background);
-}
-
-.audit-table tbody tr:hover {
-  background-color: var(--cds-layer-01);
-}
-
-.col-time {
-  width: 8.5rem;
+.audit-table-empty {
   color: var(--cds-text-helper);
 }
 
-.col-trigger {
-  color: var(--cds-text-primary);
-  font-weight: 400;
-}
-
-.col-intent {
-  width: 12rem;
+.audit-cell-mono {
+  font-family: var(--cds-code-01-font-family, 'IBM Plex Mono', system-ui, -apple-system, BlinkMacSystemFont, '.SFNSText-Regular', monospace);
+  font-size: var(--cds-code-01-font-size, 0.75rem);
+  font-weight: var(--cds-code-01-font-weight, 400);
+  line-height: var(--cds-code-01-line-height, 1.33333);
+  letter-spacing: var(--cds-code-01-letter-spacing, 0.32px);
   color: var(--cds-text-secondary);
-}
-
-.col-status {
-  width: 8rem;
-}
-
-.empty-log-msg {
-  text-align: center;
-  color: var(--cds-text-helper);
-  padding: var(--cds-spacing-06);
 }

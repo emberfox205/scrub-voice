@@ -15,15 +15,15 @@ from typing import Any, Dict, List, Optional
 
 @dataclass
 class RobotTelemetry:
-    """Robot arm and gripper telemetry state (standby placeholders for edge display)."""
-    status: str = "STANDBY / OFFLINE"
+    """Robot arm and gripper telemetry state (offline placeholders until telemetry stream is wired)."""
+    status: str = "OFFLINE"
     x_mm: float = 0.0
     y_mm: float = 0.0
     z_mm: float = 0.0
     rx_deg: float = 0.0
     ry_deg: float = 0.0
     rz_deg: float = 0.0
-    gripper_status: str = "STANDBY / OFFLINE"
+    gripper_status: str = "OFFLINE"
     gripper_force_n: float = 0.0
     gripper_width_mm: float = 0.0
 
@@ -110,14 +110,14 @@ class MonitorState:
                 return default
 
         telemetry = RobotTelemetry(
-            status=str(telemetry_raw.get("status") or "STANDBY / OFFLINE"),
+            status=str(telemetry_raw.get("status") or "OFFLINE"),
             x_mm=_safe_float(telemetry_raw.get("x_mm"), 0.0),
             y_mm=_safe_float(telemetry_raw.get("y_mm"), 0.0),
             z_mm=_safe_float(telemetry_raw.get("z_mm"), 0.0),
             rx_deg=_safe_float(telemetry_raw.get("rx_deg"), 0.0),
             ry_deg=_safe_float(telemetry_raw.get("ry_deg"), 0.0),
             rz_deg=_safe_float(telemetry_raw.get("rz_deg"), 0.0),
-            gripper_status=str(telemetry_raw.get("gripper_status") or "STANDBY / OFFLINE"),
+            gripper_status=str(telemetry_raw.get("gripper_status") or "OFFLINE"),
             gripper_force_n=_safe_float(telemetry_raw.get("gripper_force_n"), 0.0),
             gripper_width_mm=_safe_float(telemetry_raw.get("gripper_width_mm"), 0.0),
         )

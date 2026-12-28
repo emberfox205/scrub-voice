@@ -1,0 +1,19 @@
+{
+  "name": "scrub-voice-monitor-ui",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Offline Carbon Web Components and styles builder for Scrub-Voice Surgical Monitor",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@carbon/styles": "^1.120.0",
+    "@carbon/web-components": "^2.68.0",
+    "@ibm/plex-mono": "^2.5.0",
+    "@ibm/plex-sans": "^2.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "sass": "^1.108.2"
+  }
+}

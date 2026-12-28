@@ -1,0 +1,17 @@
+@use '@carbon/styles/scss/reset';
+@use '@carbon/styles/scss/themes';
+@use '@carbon/styles/scss/theme' with (
+  $theme: themes.$g100
+);
+@use '@carbon/styles/scss/type';
+@use '@carbon/styles/scss/grid';
+@use '@carbon/styles/scss/layer';
+@use '@carbon/styles/scss/components/structured-list';
+
+@include type.default-type();
+@include type.type-classes();
+
+:root,
+.cds--g100 {
+  @include theme.theme(themes.$g100);
+}
